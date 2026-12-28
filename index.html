@@ -605,7 +605,7 @@
     return 0;
   };
 
-  const computeLayout = (layoutMode) => {
+    const computeLayout = (layoutMode) => {
     const roofs = state.zones.filter(z => z.type === 'roof_metal' || z.type === 'roof_concrete');
     const obsZones = state.zones.filter(z => z.type === 'obstacle' || z.type === 'monitor');
     const prioZones = state.zones.filter(z => z.type === 'priority');
@@ -619,18 +619,20 @@
     const monSb = getMonitorSetback();
     const gap = Math.max(0.1, +state.gapM || 0.35);
     const corridor = Math.max(0.6, +state.corridorM || 1.5);
-    const kRows = state.rowsPerCluster;
+    const kRows = Math.max(1, +state.rowsPerCluster || 4);
     const maxComp = Math.max(15, +state.maxCompM || 40);
     const targetKwp = getEffectiveTargetKwp();
     const maxPanels = targetKwp > 0 ? Math.floor((targetKwp * 1000) / Math.max(1, state.wp)) : Infinity;
 
-    const effVolt = state.gridMode === 'LV_400V_DIRECT' ? '1000V' : (state.volt === 'AUTO' ? (roofs.reduce((s,r)=>s+polyArea(r.pts),0) > 4000 ? '1500V' : '1000V') : state.volt);
+    const effVolt = state.gridMode === 'LV_400V_DIRECT' ? '1000V' : (state.volt === 'AUTO' ? (roofs.reduce((s, r) => s + polyArea(r.pts), 0) > 4000 ? '1500V' : '1000V') : state.volt);
     const vocColdFactor = 1 + 0.0028 * (25 - 10);
     const maxVdc = effVolt === '1500V' ? 1500 : 1100;
     const strMaxByVoc = Math.max(8, Math.floor((maxVdc - 40) / (Math.max(20, +state.voc || 49.5) * vocColdFactor)));
     const strSize = Math.min(effVolt === '1500V' ? 26 : 18, strMaxByVoc);
+    const pitchX = pw + 0.025;
+    const clampGapY = 0.025;
 
-    const panels = [], trays = [], walkways = [], waterPipes = [];
+    const panels = [], trays = [], walkways = [], waterPipes = [], strings = [];
 
     for (const roof of roofs) {
       if (roof.pts.length < 3) continue;
@@ -639,114 +641,236 @@
       const slopeRad = ((+state.roofSlopeDeg || 0) * Math.PI) / 180;
       const ph = isConc ? phBase * Math.cos(tiltRad) : phBase * (state.dxfScaleMode === 'TRUE_SLOPE_UNFOLDED' ? 1 / Math.max(0.5, Math.cos(slopeRad)) : 1);
       const concShadeExtra = isConc ? Math.max(0, phBase * Math.sin(tiltRad) * getShadeFactorK()) : 0;
-      const rowStepGap = isConc ? Math.max(gap, concShadeExtra) : gap;
+      const clusterGapY = isConc ? Math.max(gap, concShadeExtra) : gap;
 
       const ang = dominantAngle(roof.pts);
       const lPts = roof.pts.map(p => rotPt(p, -ang));
-      const minX = Math.min(...lPts.map(p=>p.x)) + edgeSb;
-      const maxX = Math.max(...lPts.map(p=>p.x)) - edgeSb;
-      const minY = Math.min(...lPts.map(p=>p.y)) + edgeSb;
-      const maxY = Math.max(...lPts.map(p=>p.y)) - edgeSb;
-      if (maxX <= minX || maxY <= minY) continue;
-
       const lObs = obsZones.map(z => ({ type: z.type, pts: z.pts.map(p => rotPt(p, -ang)) }));
-      const roofPanels = [];
-      let rowIdx = 0;
-      let ySinceCorridor = 0;
+      const rawMinX = Math.min(...lPts.map(p => p.x)) + edgeSb;
+      const rawMaxX = Math.max(...lPts.map(p => p.x)) - edgeSb;
+      const rawMinY = Math.min(...lPts.map(p => p.y)) + edgeSb;
+      const rawMaxY = Math.max(...lPts.map(p => p.y)) - edgeSb;
+      const availW = rawMaxX - rawMinX;
+      const availH = rawMaxY - rawMinY;
+      if (availW < pw || availH < ph) continue;
 
-      for (let y = minY; y + ph <= maxY + 1e-4; ) {
-        let xSinceCorridor = 0;
-        let rowHasPanel = false;
-        for (let x = minX; x + pw <= maxX + 1e-4; ) {
+      // Can giua theo truc Y (khong tach le 1 hang don cuoi mai)
+      const rowOffsets = [];
+      let yCur = 0, rIdx = 0, ySince = 0;
+      while (yCur + ph <= availH + 1e-4) {
+        rowOffsets.push({ y: yCur, rIdx, clusterIdx: Math.floor(rIdx / kRows) });
+        rIdx++;
+        const nextBaseStep = isConc ? (ph + clusterGapY) : (ph + (rIdx % kRows === 0 ? clusterGapY : clampGapY));
+        ySince += ph + clampGapY;
+        const remainAfterCorr = availH - (yCur + ph + corridor);
+        if (ySince >= maxComp && remainAfterCorr >= 2 * ph + clampGapY) {
+          yCur += ph + corridor;
+          ySince = 0;
+        } else {
+          yCur += nextBaseStep;
+        }
+      }
+      if (!rowOffsets.length) continue;
+      const usedH = rowOffsets[rowOffsets.length - 1].y + ph;
+      const shiftY = rawMinY + Math.max(0, (availH - usedH) / 2);
+
+      // Can giua theo truc X; neu dai > maxComp thi chia doi doi xung o giua
+      const maxColsNoSplit = Math.floor((availW + 0.025) / pitchX);
+      const splitCenter = availW > maxComp && maxColsNoSplit >= 6;
+      let colOffsets = [];
+      let spineLocalX = null;
+      if (splitCenter) {
+        const totalCols = Math.max(4, Math.floor((availW - corridor + 0.025) / pitchX));
+        const leftCount = Math.ceil(totalCols / 2);
+        const rightCount = totalCols - leftCount;
+        const usedW = leftCount * pitchX - 0.025 + corridor + rightCount * pitchX - 0.025;
+        const shiftX = rawMinX + Math.max(0, (availW - usedW) / 2);
+        for (let c = 0; c < leftCount; c++) colOffsets.push({ x: shiftX + c * pitchX, cIdx: c, side: 0 });
+        const leftEnd = shiftX + leftCount * pitchX - 0.025;
+        spineLocalX = leftEnd + corridor / 2;
+        const rightStart = leftEnd + corridor;
+        for (let c = 0; c < rightCount; c++) colOffsets.push({ x: rightStart + c * pitchX, cIdx: leftCount + c, side: 1 });
+      } else {
+        const totalCols = Math.max(1, maxColsNoSplit);
+        const usedW = totalCols * pitchX - 0.025;
+        const shiftX = rawMinX + Math.max(0, (availW - usedW) / 2);
+        for (let c = 0; c < totalCols; c++) colOffsets.push({ x: shiftX + c * pitchX, cIdx: c, side: 0 });
+      }
+
+      const roofPanels = [];
+      for (const ro of rowOffsets) {
+        const y = shiftY + ro.y;
+        for (const co of colOffsets) {
           if (panels.length + roofPanels.length >= maxPanels) break;
-          const lc = [{x,y},{x:x+pw,y},{x:x+pw,y:y+ph},{x,y:y+ph}];
-          const lCtr = { x: x + pw/2, y: y + ph/2 };
+          const x = co.x;
+          const lc = [{ x, y }, { x: x + pw, y }, { x: x + pw, y: y + ph }, { x, y: y + ph }];
+          const lCtr = { x: x + pw / 2, y: y + ph / 2 };
           const okRoof = lc.every(c => {
             if (!pointInPoly(c, lPts)) return false;
-            for (let i = 0; i < lPts.length; i++) if (distToSeg(c, lPts[i], lPts[(i+1)%lPts.length]) < edgeSb - 0.04) return false;
+            for (let i = 0; i < lPts.length; i++) if (distToSeg(c, lPts[i], lPts[(i + 1) % lPts.length]) < edgeSb - 0.04) return false;
             return true;
           });
-          if (okRoof) {
-            const hitObs = lObs.some(o => {
-              if (o.pts.length < 3) return false;
-              const pad = (o.type === 'monitor' ? monSb : obsSb) + Math.min(pw, ph) / 2;
-              if (pointInPoly(lCtr, o.pts) || lc.some(c => pointInPoly(c, o.pts))) return true;
-              for (let i = 0; i < o.pts.length; i++) if (distToSeg(lCtr, o.pts[i], o.pts[(i+1)%o.pts.length]) < pad) return true;
-              return false;
+          if (!okRoof) continue;
+          const hitObs = lObs.some(o => {
+            if (o.pts.length < 3) return false;
+            const pad = (o.type === 'monitor' ? monSb : obsSb) + Math.min(pw, ph) / 2;
+            if (pointInPoly(lCtr, o.pts) || lc.some(c => pointInPoly(c, o.pts))) return true;
+            for (let i = 0; i < o.pts.length; i++) if (distToSeg(lCtr, o.pts[i], o.pts[(i + 1) % o.pts.length]) < pad) return true;
+            return false;
+          });
+          if (!hitObs) {
+            const wc = rotPt(lCtr, ang);
+            const inPrio = prioZones.length > 0 && prioZones.some(pz => pointInPoly(wc, pz.pts));
+            roofPanels.push({
+              cx: wc.x, cy: wc.y, w: pw, h: ph, angDeg: ang * 180 / Math.PI,
+              roofId: roof.id, lX: x, lY: y, lCx: lCtr.x, lCy: lCtr.y,
+              rIdx: ro.rIdx, cIdx: co.cIdx, side: co.side, clusterIdx: ro.clusterIdx, prio: inPrio
             });
-            if (!hitObs) {
-              const wc = rotPt(lCtr, ang);
-              const inPrio = prioZones.length > 0 && prioZones.some(pz => pointInPoly(wc, pz.pts));
-              roofPanels.push({ cx: wc.x, cy: wc.y, w: pw, h: ph, angDeg: ang * 180 / Math.PI, roofId: roof.id, lX: x, lY: y, prio: inPrio });
-              rowHasPanel = true;
+          }
+        }
+      }
+      if (!roofPanels.length) continue;
+      panels.push(...roofPanels);
+
+      // Bam sat vien khoi pin thuc te (khong lo ra ngoai goc mai)
+      const pMinX = Math.min(...roofPanels.map(p => p.lX));
+      const pMaxX = Math.max(...roofPanels.map(p => p.lX + p.w));
+      const pMinY = Math.min(...roofPanels.map(p => p.lY));
+      const pMaxY = Math.max(...roofPanels.map(p => p.lY + p.h));
+      const invLocal = state.inverterPt ? rotPt(state.inverterPt, -ang) : null;
+
+      let trayX, walkX, traySide;
+      if (spineLocalX !== null) {
+        traySide = 'SPINE';
+        trayX = spineLocalX - 0.18;
+        walkX = spineLocalX + 0.30;
+      } else {
+        const useRight = invLocal ? Math.abs(invLocal.x - pMaxX) < Math.abs(invLocal.x - pMinX) : false;
+        traySide = useRight ? 'RIGHT' : 'LEFT';
+        trayX = useRight ? pMaxX + 0.32 : pMinX - 0.32;
+        walkX = useRight ? pMaxX + 0.80 : pMinX - 0.80;
+      }
+
+      const addLocalSeg = (arr, x1, y1, x2, y2) => {
+        const a = rotPt({ x: x1, y: y1 }, ang), b = rotPt({ x: x2, y: y2 }, ang);
+        arr.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+      };
+      addLocalSeg(trays, trayX, pMinY, trayX, pMaxY);
+      addLocalSeg(walkways, walkX, pMinY, walkX, pMaxY);
+      addLocalSeg(waterPipes, (trayX + walkX) / 2, pMinY, (trayX + walkX) / 2, pMaxY);
+
+      if (state.walkPolicy === 'LEGACY_ALL_BAYS') {
+        const cIds = [...new Set(roofPanels.map(p => p.clusterIdx))].sort((a, b) => a - b);
+        for (let ci = 0; ci < cIds.length - 1; ci++) {
+          const curMaxY = Math.max(...roofPanels.filter(p => p.clusterIdx === cIds[ci]).map(p => p.lY + p.h));
+          const nxtMinY = Math.min(...roofPanels.filter(p => p.clusterIdx === cIds[ci + 1]).map(p => p.lY));
+          addLocalSeg(walkways, pMinX, (curMaxY + nxtMinY) / 2, pMaxX, (curMaxY + nxtMinY) / 2);
+        }
+      }
+
+      // Di day String chu U vuong goc (khong bao gio di cheo)
+      const invWorld = state.inverterPt || rotPt({ x: trayX, y: pMaxY }, ang);
+      const makeString = (orderedPanels, forceTrayX) => {
+        if (!orderedPanels.length) return;
+        const ptsLocal = [];
+        for (let i = 0; i < orderedPanels.length; i++) {
+          const cur = orderedPanels[i];
+          if (i > 0) {
+            const prv = orderedPanels[i - 1];
+            const sameRow = Math.abs(cur.lCy - prv.lCy) < ph * 0.4;
+            const sameCol = Math.abs(cur.lCx - prv.lCx) < pw * 0.45;
+            if (!sameRow && !sameCol) {
+              const midY = (prv.lCy + cur.lCy) / 2;
+              ptsLocal.push({ x: prv.lCx, y: midY }, { x: cur.lCx, y: midY });
             }
           }
-          xSinceCorridor += pw + 0.025;
-          if (xSinceCorridor >= maxComp) {
-            const p1 = rotPt({ x: x + pw + corridor/2, y: minY }, ang), p2 = rotPt({ x: x + pw + corridor/2, y: maxY }, ang);
-            walkways.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
-            waterPipes.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
-            x += pw + corridor;
-            xSinceCorridor = 0;
-          } else {
-            x += pw + 0.025;
-          }
+          ptsLocal.push({ x: cur.lCx, y: cur.lCy });
         }
-        if (rowHasPanel && state.walkPolicy === 'LEGACY_ALL_BAYS' && (rowIdx + 1) % kRows === 0) {
-          const w1 = rotPt({ x: minX, y: y + ph + gap/2 }, ang), w2 = rotPt({ x: maxX, y: y + ph + gap/2 }, ang);
-          walkways.push({ x1: w1.x, y1: w1.y, x2: w2.x, y2: w2.y });
-        }
-        rowIdx++;
-        ySinceCorridor += ph + 0.025;
-        if (ySinceCorridor >= maxComp) {
-          const w1 = rotPt({ x: minX, y: y + ph + corridor/2 }, ang), w2 = rotPt({ x: maxX, y: y + ph + corridor/2 }, ang);
-          walkways.push({ x1: w1.x, y1: w1.y, x2: w2.x, y2: w2.y });
-          y += ph + corridor;
-          ySinceCorridor = 0;
-        } else {
-          y += ph + (isConc ? rowStepGap : (rowIdx % kRows === 0 ? gap : 0.025));
-        }
-      }
-
-      if (roofPanels.length) {
-        panels.push(...roofPanels);
-        const tA = rotPt({ x: minX - 0.35, y: minY }, ang), tB = rotPt({ x: minX - 0.35, y: maxY }, ang);
-        const tC = rotPt({ x: maxX, y: maxY + 0.35 }, ang), tD = rotPt({ x: minX - 0.35, y: maxY + 0.35 }, ang);
-        trays.push({ x1: tA.x, y1: tA.y, x2: tB.x, y2: tB.y }, { x1: tD.x, y1: tD.y, x2: tC.x, y2: tC.y });
-        walkways.push({ x1: rotPt({ x: minX - 0.85, y: minY }, ang).x, y1: rotPt({ x: minX - 0.85, y: minY }, ang).y, x2: rotPt({ x: minX - 0.85, y: maxY }, ang).x, y2: rotPt({ x: minX - 0.85, y: maxY }, ang).y });
-        waterPipes.push({ x1: rotPt({ x: minX - 0.55, y: minY }, ang).x, y1: rotPt({ x: minX - 0.55, y: minY }, ang).y, x2: rotPt({ x: minX - 0.55, y: maxY }, ang).x, y2: rotPt({ x: minX - 0.55, y: maxY }, ang).y });
-        if (state.inverterPt) {
-          trays.push({ x1: tA.x, y1: tA.y, x2: state.inverterPt.x, y2: state.inverterPt.y });
-        }
-      }
-    }
-
-    // Build strings grouped per roof (snake U-loop)
-    const strings = [];
-    for (const r of roofs) {
-      const rp = panels.filter(p => p.roofId === r.id);
-      for (let i = 0; i < rp.length; i += strSize) {
-        const chunk = rp.slice(i, i + strSize);
-        if (!chunk.length) continue;
-        const p0 = chunk[0], pEnd = chunk[chunk.length - 1];
-        const inv = state.inverterPt || { x: p0.cx, y: p0.cy };
-        const runM = chunk.reduce((s, p, idx) => idx === 0 ? s : s + Math.hypot(p.cx - chunk[idx-1].cx, p.cy - chunk[idx-1].cy), 0);
-        const homeRun = Math.hypot(p0.cx - inv.x, p0.cy - inv.y) + Math.hypot(pEnd.cx - inv.x, pEnd.cy - inv.y);
+        const p0 = orderedPanels[0], pEnd = orderedPanels[orderedPanels.length - 1];
+        const wTray0 = rotPt({ x: forceTrayX, y: p0.lCy }, ang);
+        const wTrayEnd = rotPt({ x: forceTrayX, y: pEnd.lCy }, ang);
+        const homePos = [rotPt({ x: p0.lCx, y: p0.lCy }, ang), wTray0];
+        const homeNeg = [rotPt({ x: pEnd.lCx, y: pEnd.lCy }, ang), wTrayEnd];
+        const wPts = ptsLocal.map(p => rotPt(p, ang));
+        const runM = wPts.reduce((s, p, idx) => idx === 0 ? s : s + Math.hypot(p.x - wPts[idx - 1].x, p.y - wPts[idx - 1].y), 0);
+        const homeRun = Math.abs(p0.lCx - forceTrayX) + Math.abs(pEnd.lCx - forceTrayX) + Math.hypot(wTray0.x - invWorld.x, wTray0.y - invWorld.y) + Math.hypot(wTrayEnd.x - invWorld.x, wTrayEnd.y - invWorld.y);
         const oneWayDist = Math.max(runM / 2 + homeRun / 2, 12);
-        const rho = 0.021, imp = +state.imp || 15.5, vmpStr = (+state.vmp || 41.2) * chunk.length;
+        const rho = 0.021, imp = +state.imp || 15.5, vmpStr = (+state.vmp || 41.2) * orderedPanels.length;
         const vDrop = S => (2 * oneWayDist * imp * rho) / (S * Math.max(1, vmpStr)) * 100;
         let cableMm2 = 4;
         if (vDrop(4) >= 1.5) cableMm2 = 6;
         if (vDrop(6) >= 1.5) cableMm2 = 10;
         strings.push({
-          pts: chunk.map(p => ({ x: p.cx, y: p.cy })),
-          pos: { x: p0.cx, y: p0.cy },
-          neg: { x: pEnd.cx, y: pEnd.cy },
-          isULoop: Math.hypot(p0.cx - pEnd.cx, p0.cy - pEnd.cy) < 4.5,
+          pts: wPts,
+          pos: rotPt({ x: p0.lCx, y: p0.lCy }, ang),
+          neg: rotPt({ x: pEnd.lCx, y: pEnd.lCy }, ang),
+          homePos, homeNeg,
+          isULoop: Math.abs(p0.lCx - pEnd.lCx) < pw * 1.1 && Math.abs(p0.lCy - pEnd.lCy) < ph * 2.2,
           cableMm2,
           cableLenM: runM + homeRun,
           vDropPct: vDrop(cableMm2)
         });
+      };
+
+      const sides = [...new Set(roofPanels.map(p => p.side))].sort((a, b) => a - b);
+      for (const sd of sides) {
+        const sp = roofPanels.filter(p => p.side === sd);
+        const startAtRight = (traySide === 'RIGHT') || (traySide === 'SPINE' && sd === 0);
+        const byRow = new Map();
+        sp.forEach(p => { if (!byRow.has(p.rIdx)) byRow.set(p.rIdx, []); byRow.get(p.rIdx).push(p); });
+        const rowKeys = [...byRow.keys()].sort((a, b) => a - b);
+        rowKeys.forEach(rk => byRow.get(rk).sort((a, b) => startAtRight ? b.lCx - a.lCx : a.lCx - b.lCx));
+
+        const halfMax = Math.max(2, Math.floor(strSize / 2));
+        const leftover = [];
+        for (let ri = 0; ri < rowKeys.length; ri += 2) {
+          const rTop = byRow.get(rowKeys[ri]);
+          if (ri + 1 >= rowKeys.length) { leftover.push(...rTop); continue; }
+          const rBot = byRow.get(rowKeys[ri + 1]);
+          const botByCol = new Map(rBot.map(p => [p.cIdx, p]));
+          const pairedCols = rTop.filter(p => botByCol.has(p.cIdx)).map(p => p.cIdx);
+          const usedTop = new Set(), usedBot = new Set();
+
+          if (pairedCols.length >= 2) {
+            const bandStep = Math.min(halfMax, pairedCols.length);
+            for (let b = 0; b < pairedCols.length; ) {
+              const segCols = pairedCols.slice(b, b + bandStep);
+              let contiguous = [segCols[0]];
+              for (let k = 1; k < segCols.length; k++) {
+                if (Math.abs(segCols[k] - segCols[k - 1]) === 1) contiguous.push(segCols[k]);
+                else break;
+              }
+              if (contiguous.length >= 2) {
+                const topArr = contiguous.map(ci => rTop.find(p => p.cIdx === ci));
+                const botArr = [...contiguous].reverse().map(ci => botByCol.get(ci));
+                topArr.forEach(p => usedTop.add(p));
+                botArr.forEach(p => usedBot.add(p));
+                makeString([...topArr, ...botArr], trayX);
+              }
+              b += contiguous.length;
+            }
+          }
+          rTop.filter(p => !usedTop.has(p)).forEach(p => leftover.push(p));
+          rBot.filter(p => !usedBot.has(p)).forEach(p => leftover.push(p));
+        }
+
+        if (leftover.length) {
+          const lMap = new Map();
+          leftover.forEach(p => { if (!lMap.has(p.rIdx)) lMap.set(p.rIdx, []); lMap.get(p.rIdx).push(p); });
+          const lKeys = [...lMap.keys()].sort((a, b) => a - b);
+          const snake = [];
+          lKeys.forEach((rk, idx) => {
+            const arr = lMap.get(rk).sort((a, b) => (idx % 2 === 0) ? (startAtRight ? b.lCx - a.lCx : a.lCx - b.lCx) : (startAtRight ? a.lCx - b.lCx : b.lCx - a.lCx));
+            snake.push(...arr);
+          });
+          for (let i = 0; i < snake.length; i += strSize) makeString(snake.slice(i, i + strSize), trayX);
+        }
+      }
+
+      if (state.inverterPt) {
+        const entryY = Math.max(pMinY, Math.min(pMaxY, invLocal.y));
+        addLocalSeg(trays, trayX, entryY, invLocal.x, entryY);
+        if (Math.abs(entryY - invLocal.y) > 0.2) addLocalSeg(trays, invLocal.x, entryY, invLocal.x, invLocal.y);
       }
     }
 
@@ -762,10 +886,10 @@
     const acDropPct = invCount ? Math.min(2.5, (acDist * 0.009) + 0.15) : 0;
     const vocColdStr = strSize * (+state.voc || 49.5) * vocColdFactor;
     const railBars = Math.ceil((count * (layoutMode === 'COL' ? mL : mW) * 2) / 4.2);
-    const trayLen = trays.reduce((s,t)=>s+Math.hypot(t.x2-t.x1,t.y2-t.y1),0);
-    const walkLen = walkways.reduce((s,w)=>s+Math.hypot(w.x2-w.x1,w.y2-w.y1),0);
-    const waterLen = waterPipes.reduce((s,w)=>s+Math.hypot(w.x2-w.x1,w.y2-w.y1),0);
-    const cableDcTotal = strings.reduce((s,st)=>s+st.cableLenM,0);
+    const trayLen = trays.reduce((s, t) => s + Math.hypot(t.x2 - t.x1, t.y2 - t.y1), 0);
+    const walkLen = walkways.reduce((s, w) => s + Math.hypot(w.x2 - w.x1, w.y2 - w.y1), 0);
+    const waterLen = waterPipes.reduce((s, w) => s + Math.hypot(w.x2 - w.x1, w.y2 - w.y1), 0);
+    const cableDcTotal = strings.reduce((s, st) => s + st.cableLenM, 0);
     const score = Math.max(0, Math.min(100, 86 - (dcDropMax > 1.5 ? 12 : 0) - (vocColdStr > maxVdc ? 25 : 0) - ((dcAc < 1.0 || dcAc > 1.32) ? 8 : 0) + (uLoopPct * 0.08)));
 
     return {
@@ -1120,14 +1244,20 @@
       }
       if (state.step >= 3 && state.showStrings) {
         active.strings.forEach(st => {
-          mepLayer.appendChild(el('polyline', { points: st.pts.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#38bdf8', 'stroke-width':0.09, 'stroke-opacity':0.85 }));
-          mepLayer.appendChild(el('circle', { cx:st.pos.x, cy:st.pos.y, r:0.24, fill:'#ef4444' }));
-          mepLayer.appendChild(el('circle', { cx:st.neg.x, cy:st.neg.y, r:0.24, fill:'#22d3ee' }));
+          if (st.homePos && st.homePos.length === 2) mepLayer.appendChild(el('polyline', { points: st.homePos.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#ef4444', 'stroke-width':0.07, 'stroke-dasharray':'0.3 0.22', 'stroke-opacity':0.7 }));
+          if (st.homeNeg && st.homeNeg.length === 2) mepLayer.appendChild(el('polyline', { points: st.homeNeg.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#22d3ee', 'stroke-width':0.07, 'stroke-dasharray':'0.3 0.22', 'stroke-opacity':0.7 }));
+          mepLayer.appendChild(el('polyline', { points: st.pts.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#38bdf8', 'stroke-width':0.10, 'stroke-opacity':0.92, 'stroke-linejoin':'round' }));
+          const hp = st.homePos ? st.homePos[1] : st.pos;
+          const hn = st.homeNeg ? st.homeNeg[1] : st.neg;
+          mepLayer.appendChild(el('circle', { cx:st.pos.x, cy:st.pos.y, r:0.20, fill:'#ef4444' }));
+          mepLayer.appendChild(el('circle', { cx:st.neg.x, cy:st.neg.y, r:0.20, fill:'#22d3ee' }));
+          mepLayer.appendChild(el('circle', { cx:hp.x, cy:hp.y, r:0.15, fill:'#ef4444', stroke:'#fff', 'stroke-width':0.04 }));
+          mepLayer.appendChild(el('circle', { cx:hn.x, cy:hn.y, r:0.15, fill:'#22d3ee', stroke:'#fff', 'stroke-width':0.04 }));
         });
       }
     }
 
-    // AC dashed route + Inverter + TBA
+// AC dashed route + Inverter + TBA
     if (state.inverterPt && state.tbaPt) {
       mepLayer.appendChild(el('line', { x1:state.inverterPt.x, y1:state.inverterPt.y, x2:state.tbaPt.x, y2:state.tbaPt.y, stroke:'#c084fc', 'stroke-width':0.32, 'stroke-dasharray':'1.0 0.55' }));
     }
