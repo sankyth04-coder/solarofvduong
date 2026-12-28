@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>solarofvduong — Thiết kế Điện Mặt Trời & PCCC</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    html, body { height: 100%; margin: 0; overflow: hidden; background: #0b1120; color: #e2e8f0; font-family: Inter, system-ui, -apple-system, sans-serif; }
+    canvas, svg { user-select: none; -webkit-user-select: none; }
+    .panning { cursor: grabbing !important; }
+    .draw-mode { cursor: crosshair; }
+    .edit-mode { cursor: default; }
+  </style>
+</head>
+<body class="flex flex-col h-screen">
+
+  <!-- HEADER -->
+  <header class="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 bg-slate-900 border-b border-slate-800">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-sky-600/20 border border-sky-500/40 flex items-center justify-center text-sky-400 font-bold text-sm">SV</div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-sm font-bold text-white tracking-tight">solarofvduong</h1>
+          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">v1.0 Personal</span>
+        </div>
+        <p class="text-[11px] text-slate-400">Giữ con lăn chuột: Pan (như AutoCAD) · Cuộn: Zoom theo trỏ · Chuột trái: Vẽ / Sửa cạnh</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 text-xs">
+      <div id="roofSummaryBadge" class="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">
+        Mái: <strong class="text-sky-400">2</strong> · Ròng: <strong class="text-sky-400">0 m²</strong>
+      </div>
+      <button id="btnOpenAI" class="px-2.5 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 font-medium transition">
+        ⚙️ Cài đặt AI
+      </button>
+      <button id="btnResetSample" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition">
+        Reset mẫu
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN WORKSPACE -->
+  <div class="flex-1 min-h-0 flex overflow-hidden">
+
+    <!-- LEFT SIDEBAR -->
+    <aside class="w-[370px] shrink-0 flex flex-col bg-slate-900/90 border-r border-slate-800 overflow-y-auto p-3.5 gap-3 text-xs">
+
+      <!-- Mode Switcher -->
+      <section class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
+        <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Công cụ đo & sửa mặt bằng</div>
+        <div class="grid grid-cols-3 gap-1.5">
+          <button data-mode="VIEW" class="mode-btn px-2 py-2 rounded border text-center font-medium transition">
+            🖐 Chọn / Xem
+          </button>
+          <button data-mode="DRAW" class="mode-btn px-2 py-2 rounded border text-center font-medium transition">
+            📐 Đo mái mới
+          </button>
+          <button data-mode="EDIT" class="mode-btn px-2 py-2 rounded border text-center font-medium transition">
+            ✏️ Chọn/Sửa cạnh
+          </button>
+        </div>
+        <div id="modeHint" class="text-[11px] text-amber-300/90 leading-relaxed"></div>
+        <div id="drawActions" class="hidden flex gap-1.5 pt-1">
+          <button id="btnFinishPoly" class="flex-1 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">Khép đa giác (Enter)</button>
+          <button id="btnUndoPt" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200">Lùi 1 điểm</button>
+          <button id="btnCancelPoly" class="px-2.5 py-1.5 rounded bg-rose-900/60 hover:bg-rose-800/70 text-rose-200">Hủy</button>
+        </div>
+      </section>
+
+      <!-- Selected Edge / Roof Editor -->
+      <section class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Danh sách mái & cạnh đang chọn</span>
+          <button id="btnFitView" class="text-[10px] text-sky-400 hover:underline">Zoom Fit</button>
+        </div>
+        <div id="roofList" class="space-y-1 max-h-28 overflow-y-auto"></div>
+        <div id="edgeEditor" class="hidden p-2 rounded bg-slate-900 border border-sky-500/40 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold text-sky-300" id="edgeTitle">Cạnh #1</span>
+            <span class="text-[10px] text-slate-400">Giữ nguyên tọa độ camera</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <label class="text-[11px] text-slate-400 shrink-0">Chiều dài (m):</label>
+            <input id="edgeLenInput" type="number" step="0.1" min="1" class="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white" />
+            <button id="btnApplyEdgeLen" class="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold shrink-0">Áp</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Comparison Cards -->
+      <section class="space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Phương án bố trí</span>
+          <button id="btnAskAI" class="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold">
+            ✨ AI Tư vấn
+          </button>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <button id="cardCol" class="p-2.5 rounded-lg border text-left transition">
+            <div class="font-bold text-white text-xs">Dạng Cột</div>
+            <div id="statCol" class="text-[11px] text-slate-300 mt-1 space-y-0.5"></div>
+          </button>
+          <button id="cardRow" class="p-2.5 rounded-lg border text-left transition">
+            <div class="font-bold text-white text-xs">Dạng Hàng</div>
+            <div id="statRow" class="text-[11px] text-slate-300 mt-1 space-y-0.5"></div>
+          </button>
+        </div>
+        <div id="aiBox" class="hidden p-2.5 rounded-lg bg-emerald-950/30 border border-emerald-700/50 text-[11px] text-emerald-100 leading-relaxed"></div>
+      </section>
+
+      <!-- Dynamic Parameters -->
+      <section class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2.5">
+        <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Thông số luống pin & PCCC</div>
+
+        <div>
+          <span class="text-[11px] text-slate-400">Số hàng sát nhau mỗi luống</span>
+          <div class="grid grid-cols-3 gap-1.5 mt-1">
+            <button data-rows="2" class="row-btn py-1.5 rounded border text-center font-semibold">2 hàng</button>
+            <button data-rows="3" class="row-btn py-1.5 rounded border text-center font-semibold">3 hàng</button>
+            <button data-rows="4" class="row-btn py-1.5 rounded border text-center font-semibold">4 hàng</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <label class="block">
+            <span class="text-[11px] text-slate-400">Khe luống (m)</span>
+            <input id="inpGap" type="number" step="0.05" min="0.1" value="0.35" class="mt-0.5 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white" />
+          </label>
+          <label class="block">
+            <span class="text-[11px] text-slate-400">Lùi biên PCCC (m)</span>
+            <input id="inpSetback" type="number" step="0.1" min="0" value="1.5" class="mt-0.5 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white" />
+          </label>
+          <label class="block">
+            <span class="text-[11px] text-slate-400">Dài tấm (mm)</span>
+            <input id="inpModL" type="number" value="2384" class="mt-0.5 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white" />
+          </label>
+          <label class="block">
+            <span class="text-[11px] text-slate-400">Rộng tấm (mm)</span>
+            <input id="inpModW" type="number" value="1134" class="mt-0.5 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white" />
+          </label>
+          <label class="block">
+            <span class="text-[11px] text-slate-400">Công suất tấm (Wp)</span>
+            <input id="inpWp" type="number" value="640" class="mt-0.5 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white" />
+          </label>
+          <label class="block">
+            <span class="text-[11px] text-slate-400">Inverter (kW AC)</span>
+            <input id="inpInv" type="number" value="125" class="mt-0.5 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white" />
+          </label>
+        </div>
+      </section>
+    </aside>
+
+    <!-- CANVAS VIEWPORT -->
+    <main id="viewportWrap" class="relative flex-1 min-w-0 bg-[#050b16] overflow-hidden">
+      <svg id="svgCanvas" class="w-full h-full block">
+        <defs>
+          <pattern id="gridMinor" width="1" height="1" patternUnits="userSpaceOnUse">
+            <path d="M 1 0 L 0 0 0 1" fill="none" stroke="#1e293b" stroke-width="0.03" />
+          </pattern>
+          <pattern id="gridMajor" width="5" height="5" patternUnits="userSpaceOnUse">
+            <rect width="5" height="5" fill="url(#gridMinor)" />
+            <path d="M 5 0 L 0 0 0 5" fill="none" stroke="#334155" stroke-width="0.06" />
+          </pattern>
+        </defs>
+        <g id="worldLayer">
+          <rect x="-500" y="-500" width="1000" height="1000" fill="url(#gridMajor)" />
+          <g id="roofsLayer"></g>
+          <g id="panelsLayer"></g>
+          <g id="dimsLayer"></g>
+          <g id="editLayer"></g>
+          <g id="draftLayer"></g>
+        </g>
+      </svg>
+
+      <!-- Bottom HUD -->
+      <div class="absolute bottom-3 left-3 flex items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 backdrop-blur">
+        <span id="coordHud" class="font-mono text-sky-300">X: 0.00 m | Y: 0.00 m</span>
+        <span class="text-slate-600">|</span>
+        <span id="zoomHud" class="font-mono">Zoom: 18 px/m</span>
+        <span class="text-slate-600">|</span>
+        <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block"></span> Pin</span>
+        <span class="flex items-center gap-1.5"><span class="w-2.5 h-0.5 bg-yellow-400 inline-block"></span> Kích thước</span>
+      </div>
+    </main>
+  </div>
+
+  <!-- AI SETTINGS MODAL -->
+  <div id="aiModal" class="hidden fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div class="w-full max-w-md rounded-xl bg-slate-900 border border-slate-700 p-4 space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold text-white">Kết nối AI bất kỳ (BYOK)</h2>
+        <button id="btnCloseAI" class="text-slate-400 hover:text-white text-base">&times;</button>
+      </div>
+      <p class="text-[11px] text-slate-400">API Key được lưu cục bộ trong trình duyệt (<code class="text-sky-300">localStorage</code>) của máy bạn.</p>
+      <label class="block">
+        <span class="text-slate-300">Nhà cung cấp AI</span>
+        <select id="aiProvider" class="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-white">
+          <option value="LOCAL">Nội bộ (Không cần Key — Phân tích kỹ thuật)</option>
+          <option value="GEMINI">Google Gemini API</option>
+          <option value="OPENAI">OpenAI / Tương thích OpenAI</option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="text-slate-300">API Key</span>
+        <input id="aiKey" type="password" placeholder="Dán key của bạn vào đây..." class="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-white" />
+      </label>
+      <label class="block">
+        <span class="text-slate-300">Model (tùy chọn)</span>
+        <input id="aiModel" type="text" placeholder="vd: gemini-2.5-flash hoặc gpt-4o-mini" class="mt-1 w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-white" />
+      </label>
+      <div class="flex justify-end gap-2 pt-1">
+        <button id="btnSaveAI" class="px-3.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">Lưu cấu hình</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const STORAGE_KEY = 'solarofvduong_state_v1';
+  const AI_KEY = 'solarofvduong_ai_v1';
+
+  const defaultRoofs = () => ([
+    {
+      id: 'roof_1', name: 'Mái 1',
+      pts: [{x:-18,y:-14},{x:4,y:-14},{x:4,y:0},{x:-18,y:0}]
+    },
+    {
+      id: 'roof_2', name: 'Mái 2',
+      pts: [{x:0,y:2},{x:15,y:2},{x:15,y:13},{x:0,y:13}]
+    }
+  ]);
+
+  let state = {
+    mode: 'VIEW', // VIEW | DRAW | EDIT
+    layoutMode: 'COL', // COL | ROW
+    rowsPerCluster: 4,
+    gapM: 0.35,
+    setbackM: 1.5,
+    modL: 2384,
+    modW: 1134,
+    wp: 640,
+    invKw: 125,
+    roofs: defaultRoofs(),
+    selectedRoofId: 'roof_1',
+    selectedEdgeIdx: null,
+    draftPts: [],
+    // Camera in SVG: screen = world * scale + offset
+    cam: { x: 0, y: 0, scale: 18 }
+  };
+
+  // Load saved state
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if (saved && Array.isArray(saved.roofs) && saved.roofs.length) {
+      state = { ...state, ...saved, draftPts: [] };
+    }
+  } catch {}
+
+  const saveState = () => {
+    const { roofs, layoutMode, rowsPerCluster, gapM, setbackM, modL, modW, wp, invKw, cam, selectedRoofId } = state;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ roofs, layoutMode, rowsPerCluster, gapM, setbackM, modL, modW, wp, invKw, cam, selectedRoofId }));
+  };
+
+  // DOM refs
+  const svg = document.getElementById('svgCanvas');
+  const worldLayer = document.getElementById('worldLayer');
+  const roofsLayer = document.getElementById('roofsLayer');
+  const panelsLayer = document.getElementById('panelsLayer');
+  const dimsLayer = document.getElementById('dimsLayer');
+  const editLayer = document.getElementById('editLayer');
+  const draftLayer = document.getElementById('draftLayer');
+  const wrap = document.getElementById('viewportWrap');
+
+  // --- Coordinate transforms (Single Source of Truth) ---
+  const screenToWorld = (clientX, clientY) => {
+    const rect = svg.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    return {
+      x: (sx - state.cam.x) / state.cam.scale,
+      y: (sy - state.cam.y) / state.cam.scale
+    };
+  };
+
+  const applyCamera = () => {
+    worldLayer.setAttribute('transform', `translate(${state.cam.x},${state.cam.y}) scale(${state.cam.scale})`);
+    document.getElementById('zoomHud').textContent = `Zoom: ${state.cam.scale.toFixed(1)} px/m`;
+  };
+
+  const fitView = () => {
+    const allPts = state.roofs.flatMap(r => r.pts);
+    if (!allPts.length) return;
+    const minX = Math.min(...allPts.map(p => p.x));
+    const maxX = Math.max(...allPts.map(p => p.x));
+    const minY = Math.min(...allPts.map(p => p.y));
+    const maxY = Math.max(...allPts.map(p => p.y));
+    const w = Math.max(10, maxX - minX);
+    const h = Math.max(10, maxY - minY);
+    const rect = svg.getBoundingClientRect();
+    const scale = Math.min((rect.width - 100) / w, (rect.height - 100) / h);
+    state.cam.scale = Math.max(4, Math.min(80, scale));
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    state.cam.x = rect.width / 2 - cx * state.cam.scale;
+    state.cam.y = rect.height / 2 - cy * state.cam.scale;
+    applyCamera();
+    saveState();
+  };
+
+  // --- Geometry helpers ---
+  const polyArea = pts => {
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const j = (i + 1) % pts.length;
+      a += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+    }
+    return Math.abs(a) / 2;
+  };
+
+  const pointInPoly = (pt, poly) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y;
+      const xj = poly[j].x, yj = poly[j].y;
+      const intersect = ((yi > pt.y) !== (yj > pt.y)) && (pt.x < (xj - xi) * (pt.y - yi) / ((yj - yi) || 1e-9) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  };
+
+  const distToSeg = (p, a, b) => {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len2 = dx*dx + dy*dy || 1e-9;
+    let t = ((p.x - a.x)*dx + (p.y - a.y)*dy) / len2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(p.x - (a.x + t*dx), p.y - (a.y + t*dy));
+  };
+
+  // --- Panel packing simulation ---
+  const computeLayout = (layoutMode) => {
+    const mL = state.modL / 1000;
+    const mW = state.modW / 1000;
+    const pw = layoutMode === 'COL' ? mL : mW;
+    const ph = layoutMode === 'COL' ? mW : mL;
+    const gap = Math.max(0.05, Number(state.gapM) || 0.35);
+    const sb = Math.max(0, Number(state.setbackM) || 1.5);
+    const kRows = state.rowsPerCluster;
+    const panels = [];
+
+    for (const roof of state.roofs) {
+      if (roof.pts.length < 3) continue;
+      const minX = Math.min(...roof.pts.map(p => p.x)) + sb;
+      const maxX = Math.max(...roof.pts.map(p => p.x)) - sb;
+      const minY = Math.min(...roof.pts.map(p => p.y)) + sb;
+      const maxY = Math.max(...roof.pts.map(p => p.y)) - sb;
+      if (maxX <= minX || maxY <= minY) continue;
+
+      let rowIdx = 0;
+      for (let y = minY; y + ph <= maxY + 1e-6; ) {
+        for (let x = minX; x + pw <= maxX + 1e-6; x += pw + 0.025) {
+          const corners = [
+            {x, y}, {x: x+pw, y}, {x: x+pw, y: y+ph}, {x, y: y+ph}
+          ];
+          // Check corners inside polygon & safe from edges
+          const ok = corners.every(c => {
+            if (!pointInPoly(c, roof.pts)) return false;
+            for (let i = 0; i < roof.pts.length; i++) {
+              if (distToSeg(c, roof.pts[i], roof.pts[(i+1)%roof.pts.length]) < sb - 0.05) return false;
+            }
+            return true;
+          });
+          if (ok) panels.push({ x, y, w: pw, h: ph });
+        }
+        rowIdx++;
+        y += ph + (rowIdx % kRows === 0 ? gap : 0.025);
+      }
+    }
+
+    const count = panels.length;
+    const kwp = (count * state.wp) / 1000;
+    const dcAc = state.invKw > 0 ? kwp / state.invKw : 0;
+    return { panels, count, kwp, dcAc };
+  };
+
+  // --- SVG helper ---
+  const el = (tag, attrs = {}) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  };
+
+  // --- Render ---
+  let dragTarget = null; // { type: 'PAN'|'VERTEX'|'EDGE', ... }
+  let hoverPt = null;
+
+  const render = () => {
+    roofsLayer.innerHTML = '';
+    panelsLayer.innerHTML = '';
+    dimsLayer.innerHTML = '';
+    editLayer.innerHTML = '';
+    draftLayer.innerHTML = '';
+
+    // 1. Roof polygons
+    let totalArea = 0;
+    for (const roof of state.roofs) {
+      totalArea += polyArea(roof.pts);
+      const isSel = roof.id === state.selectedRoofId;
+      roofsLayer.appendChild(el('polygon', {
+        points: roof.pts.map(p => `${p.x},${p.y}`).join(' '),
+        fill: '#0f172a',
+        stroke: isSel ? '#38bdf8' : '#334155',
+        'stroke-width': isSel ? 0.14 : 0.09
+      }));
+
+      // Roof label
+      const cx = roof.pts.reduce((s, p) => s + p.x, 0) / roof.pts.length;
+      const cy = roof.pts.reduce((s, p) => s + p.y, 0) / roof.pts.length;
+      const t = el('text', {
+        x: cx, y: cy, 'text-anchor': 'middle', fill: '#94a3b8',
+        'font-size': '0.95', 'font-weight': '600', 'pointer-events': 'none'
+      });
+      t.textContent = `${roof.name} (${polyArea(roof.pts).toFixed(0)} m²)`;
+      dimsLayer.appendChild(t);
+
+      // Edge dimension labels (yellow minimalist)
+      for (let i = 0; i < roof.pts.length; i++) {
+        const a = roof.pts[i], b = roof.pts[(i+1)%roof.pts.length];
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        const txt = el('text', {
+          x: mx, y: my - 0.25, 'text-anchor': 'middle', fill: '#facc15',
+          'font-size': '0.62', 'font-family': 'monospace', 'pointer-events': 'none'
+        });
+        txt.textContent = `${len.toFixed(1)}m`;
+        dimsLayer.appendChild(txt);
+      }
+    }
+
+    // 2. Panels (clean single blue)
+    const colRes = computeLayout('COL');
+    const rowRes = computeLayout('ROW');
+    const active = state.layoutMode === 'COL' ? colRes : rowRes;
+
+    for (const p of active.panels) {
+      panelsLayer.appendChild(el('rect', {
+        x: p.x, y: p.y, width: p.w, height: p.h,
+        fill: '#2563eb', stroke: '#93c5fd', 'stroke-width': 0.04, rx: 0.03
+      }));
+    }
+
+    // 3. Edit handles (NO camera jump!)
+    if (state.mode === 'EDIT') {
+      const roof = state.roofs.find(r => r.id === state.selectedRoofId);
+      if (roof) {
+        for (let i = 0; i < roof.pts.length; i++) {
+          const a = roof.pts[i], b = roof.pts[(i+1)%roof.pts.length];
+          const isEdgeSel = state.selectedEdgeIdx === i;
+          const hitLine = el('line', {
+            x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+            stroke: isEdgeSel ? '#facc15' : 'rgba(56,189,248,0.01)',
+            'stroke-width': isEdgeSel ? 0.22 : 0.6,
+            style: 'cursor:pointer'
+          });
+          hitLine.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            state.selectedEdgeIdx = i;
+            const w = screenToWorld(e.clientX, e.clientY);
+            dragTarget = { type: 'EDGE', roofId: roof.id, edgeIdx: i, startWorld: w, origA: {...a}, origB: {...b} };
+            updateEdgeEditorUI();
+            render();
+          });
+          editLayer.appendChild(hitLine);
+        }
+        for (let i = 0; i < roof.pts.length; i++) {
+          const p = roof.pts[i];
+          const h = el('circle', {
+            cx: p.x, cy: p.y, r: 0.38,
+            fill: '#facc15', stroke: '#0f172a', 'stroke-width': 0.1,
+            style: 'cursor:move'
+          });
+          h.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            dragTarget = { type: 'VERTEX', roofId: roof.id, idx: i };
+          });
+          editLayer.appendChild(h);
+        }
+      }
+    }
+
+    // 4. Draft polygon (DRAW mode)
+    if (state.draftPts.length) {
+      const ptsStr = state.draftPts.map(p => `${p.x},${p.y}`).join(' ');
+      draftLayer.appendChild(el('polyline', {
+        points: hoverPt ? `${ptsStr} ${hoverPt.x},${hoverPt.y}` : ptsStr,
+        fill: 'rgba(56,189,248,0.12)', stroke: '#38bdf8', 'stroke-width': 0.12, 'stroke-dasharray': '0.35 0.2'
+      }));
+      for (const p of state.draftPts) {
+        draftLayer.appendChild(el('circle', { cx: p.x, cy: p.y, r: 0.25, fill: '#38bdf8' }));
+      }
+    }
+
+    // UI updates
+    document.getElementById('roofSummaryBadge').innerHTML =
+      `Mái: <strong class="text-sky-400">${state.roofs.length}</strong> · Ròng: <strong class="text-sky-400">${totalArea.toFixed(0)} m²</strong>`;
+
+    document.getElementById('statCol').innerHTML =
+      `<div class="text-amber-300 font-semibold">${colRes.kwp.toFixed(1)} kWp</div><div>${colRes.count} tấm · DC/AC ${colRes.dcAc.toFixed(2)}</div>`;
+    document.getElementById('statRow').innerHTML =
+      `<div class="text-amber-300 font-semibold">${rowRes.kwp.toFixed(1)} kWp</div><div>${rowRes.count} tấm · DC/AC ${rowRes.dcAc.toFixed(2)}</div>`;
+
+    document.getElementById('cardCol').className = `p-2.5 rounded-lg border text-left transition ${state.layoutMode==='COL' ? 'border-amber-400 bg-amber-950/30' : 'border-slate-800 bg-slate-950 hover:border-slate-600'}`;
+    document.getElementById('cardRow').className = `p-2.5 rounded-lg border text-left transition ${state.layoutMode==='ROW' ? 'border-amber-400 bg-amber-950/30' : 'border-slate-800 bg-slate-950 hover:border-slate-600'}`;
+
+    document.querySelectorAll('.row-btn').forEach(b => {
+      const r = Number(b.dataset.rows);
+      b.className = `row-btn py-1.5 rounded border text-center font-semibold ${state.rowsPerCluster===r ? 'border-sky-400 bg-sky-950/60 text-sky-200' : 'border-slate-800 bg-slate-900 text-slate-400 hover:bg-slate-800'}`;
+    });
+
+    document.querySelectorAll('.mode-btn').forEach(b => {
+      const m = b.dataset.mode;
+      b.className = `mode-btn px-2 py-2 rounded border text-center font-medium transition ${state.mode===m ? 'border-sky-400 bg-sky-600/25 text-white' : 'border-slate-800 bg-slate-900 text-slate-400 hover:bg-slate-800'}`;
+    });
+
+    const hints = {
+      VIEW: 'Giữ con lăn chuột để Pan. Click vào mái để chọn.',
+      DRAW: 'Chuột trái chấm từng đỉnh mái. Giữ con lăn để kéo xem vùng khác. Nhấn Enter hoặc "Khép đa giác" để hoàn tất.',
+      EDIT: 'Kéo chấm tròn vàng để dời đỉnh, hoặc click/kéo cạnh để sửa. Đảm bảo không làm mất mái & không nhảy tọa độ.'
+    };
+    document.getElementById('modeHint').textContent = hints[state.mode];
+    document.getElementById('drawActions').classList.toggle('hidden', state.mode !== 'DRAW');
+    wrap.classList.toggle('draw-mode', state.mode === 'DRAW');
+
+    renderRoofList();
+    updateEdgeEditorUI();
+  };
+
+  const renderRoofList = () => {
+    const list = document.getElementById('roofList');
+    list.innerHTML = '';
+    for (const r of state.roofs) {
+      const row = document.createElement('div');
+      const isSel = r.id === state.selectedRoofId;
+      row.className = `flex items-center justify-between px-2 py-1 rounded border cursor-pointer ${isSel ? 'border-sky-500/60 bg-sky-950/30 text-white' : 'border-slate-800 bg-slate-900/60 text-slate-300'}`;
+      row.innerHTML = `<span>${r.name} · ${polyArea(r.pts).toFixed(0)} m²</span>`;
+      row.onclick = () => { state.selectedRoofId = r.id; state.selectedEdgeIdx = null; render(); };
+      const del = document.createElement('button');
+      del.className = 'text-rose-400 hover:text-rose-300 px-1';
+      del.textContent = '×';
+      del.onclick = (e) => {
+        e.stopPropagation();
+        if (state.roofs.length <= 1) return;
+        state.roofs = state.roofs.filter(x => x.id !== r.id);
+        state.selectedRoofId = state.roofs[0].id;
+        state.selectedEdgeIdx = null;
+        saveState(); render();
+      };
+      row.appendChild(del);
+      list.appendChild(row);
+    }
+  };
+
+  const updateEdgeEditorUI = () => {
+    const box = document.getElementById('edgeEditor');
+    if (state.mode !== 'EDIT' || state.selectedEdgeIdx === null) {
+      box.classList.add('hidden'); return;
+    }
+    const roof = state.roofs.find(r => r.id === state.selectedRoofId);
+    if (!roof || !roof.pts[state.selectedEdgeIdx]) { box.classList.add('hidden'); return; }
+    const a = roof.pts[state.selectedEdgeIdx];
+    const b = roof.pts[(state.selectedEdgeIdx + 1) % roof.pts.length];
+    box.classList.remove('hidden');
+    document.getElementById('edgeTitle').textContent = `${roof.name} · Cạnh #${state.selectedEdgeIdx + 1}`;
+    document.getElementById('edgeLenInput').value = Math.hypot(b.x - a.x, b.y - a.y).toFixed(2);
+  };
+
+  // --- Pointer & Wheel events (AutoCAD Middle-Button Pan!) ---
+  svg.addEventListener('mousedown', (e) => {
+    if (e.button === 1) { // Con lăn chuột
+      e.preventDefault();
+      dragTarget = { type: 'PAN', startX: e.clientX, startY: e.clientY, origX: state.cam.x, origY: state.cam.y };
+      wrap.classList.add('panning');
+    }
+  });
+
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const w = screenToWorld(e.clientX, e.clientY);
+
+    if (state.mode === 'DRAW') {
+      state.draftPts.push({ x: +w.x.toFixed(2), y: +w.y.toFixed(2) });
+      render();
+      return;
+    }
+    if (state.mode === 'VIEW') {
+      const hit = state.roofs.find(r => pointInPoly(w, r.pts));
+      if (hit) { state.selectedRoofId = hit.id; render(); }
+    }
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    const w = screenToWorld(e.clientX, e.clientY);
+    document.getElementById('coordHud').textContent = `X: ${w.x.toFixed(2)} m | Y: ${w.y.toFixed(2)} m`;
+
+    if (dragTarget) {
+      if (dragTarget.type === 'PAN') {
+        state.cam.x = dragTarget.origX + (e.clientX - dragTarget.startX);
+        state.cam.y = dragTarget.origY + (e.clientY - dragTarget.startY);
+        applyCamera();
+        return;
+      }
+      if (dragTarget.type === 'VERTEX') {
+        const roof = state.roofs.find(r => r.id === dragTarget.roofId);
+        if (roof) {
+          roof.pts[dragTarget.idx] = { x: +w.x.toFixed(2), y: +w.y.toFixed(2) };
+          render();
+        }
+        return;
+      }
+      if (dragTarget.type === 'EDGE') {
+        const roof = state.roofs.find(r => r.id === dragTarget.roofId);
+        if (roof) {
+          const dx = w.x - dragTarget.startWorld.x;
+          const dy = w.y - dragTarget.startWorld.y;
+          const i = dragTarget.edgeIdx, j = (i + 1) % roof.pts.length;
+          roof.pts[i] = { x: +(dragTarget.origA.x + dx).toFixed(2), y: +(dragTarget.origA.y + dy).toFixed(2) };
+          roof.pts[j] = { x: +(dragTarget.origB.x + dx).toFixed(2), y: +(dragTarget.origB.y + dy).toFixed(2) };
+          render();
+        }
+        return;
+      }
+    }
+
+    if (state.mode === 'DRAW' && state.draftPts.length) {
+      hoverPt = w;
+      render();
+    }
+  });
+
+  window.addEventListener('pointerup', () => {
+    if (dragTarget) {
+      dragTarget = null;
+      wrap.classList.remove('panning');
+      saveState();
+    }
+  });
+
+  // Zoom anchored at cursor
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const rect = svg.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    const newScale = Math.max(4, Math.min(120, state.cam.scale * factor));
+    const wx = (sx - state.cam.x) / state.cam.scale;
+    const wy = (sy - state.cam.y) / state.cam.scale;
+    state.cam.scale = newScale;
+    state.cam.x = sx - wx * newScale;
+    state.cam.y = sy - wy * newScale;
+    applyCamera();
+    saveState();
+  }, { passive: false });
+
+  // Finish drawing polygon
+  const finishPoly = () => {
+    if (state.draftPts.length >= 3) {
+      const id = 'roof_' + Date.now();
+      state.roofs.push({ id, name: `Mái ${state.roofs.length + 1}`, pts: [...state.draftPts] });
+      state.selectedRoofId = id;
+    }
+    state.draftPts = [];
+    hoverPt = null;
+    state.mode = 'VIEW';
+    saveState();
+    render();
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && state.mode === 'DRAW') finishPoly();
+    if (e.key === 'Escape' && state.mode === 'DRAW') { state.draftPts = []; hoverPt = null; render(); }
+  });
+
+  // --- Controls binding ---
+  document.querySelectorAll('.mode-btn').forEach(b => {
+    b.onclick = () => { state.mode = b.dataset.mode; state.selectedEdgeIdx = null; render(); };
+  });
+  document.getElementById('btnFinishPoly').onclick = finishPoly;
+  document.getElementById('btnUndoPt').onclick = () => { state.draftPts.pop(); render(); };
+  document.getElementById('btnCancelPoly').onclick = () => { state.draftPts = []; hoverPt = null; state.mode = 'VIEW'; render(); };
+  document.getElementById('btnFitView').onclick = fitView;
+
+  document.getElementById('btnApplyEdgeLen').onclick = () => {
+    const newLen = parseFloat(document.getElementById('edgeLenInput').value);
+    if (!newLen || newLen <= 0.5) return;
+    const roof = state.roofs.find(r => r.id === state.selectedRoofId);
+    if (!roof || state.selectedEdgeIdx === null) return;
+    const i = state.selectedEdgeIdx, j = (i + 1) % roof.pts.length;
+    const a = roof.pts[i], b = roof.pts[j];
+    const cur = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    roof.pts[j] = {
+      x: +(a.x + (b.x - a.x) / cur * newLen).toFixed(2),
+      y: +(a.y + (b.y - a.y) / cur * newLen).toFixed(2)
+    };
+    saveState(); render(); // NO camera jump!
+  };
+
+  document.getElementById('cardCol').onclick = () => { state.layoutMode = 'COL'; saveState(); render(); };
+  document.getElementById('cardRow').onclick = () => { state.layoutMode = 'ROW'; saveState(); render(); };
+  document.querySelectorAll('.row-btn').forEach(b => {
+    b.onclick = () => { state.rowsPerCluster = Number(b.dataset.rows); saveState(); render(); };
+  });
+
+  ['inpGap','inpSetback','inpModL','inpModW','inpWp','inpInv'].forEach(id => {
+    document.getElementById(id).addEventListener('input', () => {
+      state.gapM = parseFloat(inpGap.value) || 0.35;
+      state.setbackM = parseFloat(inpSetback.value) || 1.5;
+      state.modL = parseFloat(inpModL.value) || 2384;
+      state.modW = parseFloat(inpModW.value) || 1134;
+      state.wp = parseFloat(inpWp.value) || 640;
+      state.invKw = parseFloat(inpInv.value) || 125;
+      saveState(); render();
+    });
+  });
+
+  document.getElementById('btnResetSample').onclick = () => {
+    state.roofs = defaultRoofs();
+    state.selectedRoofId = 'roof_1';
+    state.selectedEdgeIdx = null;
+    state.draftPts = [];
+    fitView();
+    render();
+  };
+
+  // --- AI Modal & Call ---
+  const aiModal = document.getElementById('aiModal');
+  document.getElementById('btnOpenAI').onclick = () => {
+    const cfg = JSON.parse(localStorage.getItem(AI_KEY) || '{}');
+    document.getElementById('aiProvider').value = cfg.provider || 'LOCAL';
+    document.getElementById('aiKey').value = cfg.key || '';
+    document.getElementById('aiModel').value = cfg.model || '';
+    aiModal.classList.remove('hidden');
+  };
+  document.getElementById('btnCloseAI').onclick = () => aiModal.classList.add('hidden');
+  document.getElementById('btnSaveAI').onclick = () => {
+    localStorage.setItem(AI_KEY, JSON.stringify({
+      provider: document.getElementById('aiProvider').value,
+      key: document.getElementById('aiKey').value.trim(),
+      model: document.getElementById('aiModel').value.trim()
+    }));
+    aiModal.classList.add('hidden');
+  };
+
+  document.getElementById('btnAskAI').onclick = async () => {
+    const aiBox = document.getElementById('aiBox');
+    aiBox.classList.remove('hidden');
+    const colRes = computeLayout('COL'), rowRes = computeLayout('ROW');
+    const cfg = JSON.parse(localStorage.getItem(AI_KEY) || '{"provider":"LOCAL"}');
+
+    if (!cfg.key || cfg.provider === 'LOCAL') {
+      const best = rowRes.kwp >= colRes.kwp ? 'Dạng Hàng' : 'Dạng Cột';
+      const diff = Math.abs(rowRes.kwp - colRes.kwp).toFixed(1);
+      state.layoutMode = rowRes.kwp >= colRes.kwp ? 'ROW' : 'COL';
+      aiBox.innerHTML = `<strong>Đề xuất nội bộ:</strong> Ưu tiên <strong>${best}</strong> (${Math.max(rowRes.kwp,colRes.kwp).toFixed(1)} kWp, nhiều hơn +${diff} kWp). Hành lang PCCC hiện tại: ${state.setbackM}m.`;
+      render();
+      return;
+    }
+
+    aiBox.textContent = 'Đang hỏi AI...';
+    const prompt = `Bạn là kỹ sư điện mặt trời mái nhà. Dự án solarofvduong có ${state.roofs.length} mái. Dạng Cột: ${colRes.kwp.toFixed(1)} kWp (${colRes.count} tấm). Dạng Hàng: ${rowRes.kwp.toFixed(1)} kWp (${rowRes.count} tấm). Lùi biên PCCC ${state.setbackM}m, Inverter ${state.invKw}kW. Hãy đề xuất ngắn gọn trong 2 câu phương án tối ưu nhất để tôi duyệt.`;
+
+    try {
+      let text = '';
+      if (cfg.provider === 'GEMINI') {
+        const model = cfg.model || 'gemini-2.5-flash';
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${cfg.key}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+        });
+        const j = await r.json();
+        text = j?.candidates?.[0]?.content?.parts?.[0]?.text || 'Không nhận được phản hồi.';
+      } else {
+        const r = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.key}` },
+          body: JSON.stringify({ model: cfg.model || 'gpt-4o-mini', messages: [{ role: 'user', content: prompt }] })
+        });
+        const j = await r.json();
+        text = j?.choices?.[0]?.message?.content || 'Không nhận được phản hồi.';
+      }
+      aiBox.textContent = text;
+    } catch (err) {
+      aiBox.textContent = 'Lỗi kết nối API: ' + err.message;
+    }
+  };
+
+  // Init
+  applyCamera();
+  if (!localStorage.getItem(STORAGE_KEY)) fitView();
+  render();
+})();
+</script>
+</body>
+</html>
