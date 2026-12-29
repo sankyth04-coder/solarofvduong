@@ -640,7 +640,7 @@ const balancedStringSizes = (total, minS, maxS) => {
   return Array.from({ length: k }, (_, i) => base + (i < rem ? 1 : 0));
 };
 
-const tryNormalizeQuad = (pts, tolRatio = 0.15, diagTol = 0.12) => {
+const tryNormalizeQuad = (pts, tolRatio = 0.25) => {
   if (!pts || pts.length !== 4) return { pts, changed: false, note: '' };
   const [p0, p1, p2, p3] = pts;
   const d = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
@@ -652,22 +652,24 @@ const tryNormalizeQuad = (pts, tolRatio = 0.15, diagTol = 0.12) => {
   const cx = (p0.x + p1.x + p2.x + p3.x) / 4;
   const cy = (p0.y + p1.y + p2.y + p3.y) / 4;
   const unit = (a, b) => { const dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1; return { x: dx / l, y: dy / l }; };
-  const u0 = unit(p0, p1), u2 = unit(p3, p2);
-  let ux = u0.x + u2.x, uy = u0.y + u2.y;
-  const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
   const W = (e0 + e2) / 2, H = (e1 + e3) / 2;
-  const diag0 = d(p0, p2), diag1 = d(p1, p3);
-  const diffDiag = Math.abs(diag0 - diag1) / Math.max(diag0, diag1);
-  let vx, vy, kind;
-  if (diffDiag <= diagTol) {
+  let ux, uy, vx, vy;
+  if (W >= H) {
+    const u0 = unit(p0, p1), u2 = unit(p3, p2);
+    ux = u0.x + u2.x; uy = u0.y + u2.y;
+    const ul = Math.hypot(ux, uy);
+    if (ul < 1e-4) return { pts, changed: false, note: '' };
+    ux /= ul; uy /= ul;
     vx = -uy; vy = ux;
     if (vx * (p3.x - p0.x) + vy * (p3.y - p0.y) < 0) { vx = -vx; vy = -vy; }
-    kind = 'vuông chữ nhật';
   } else {
     const w0 = unit(p0, p3), w1 = unit(p1, p2);
     vx = w0.x + w1.x; vy = w0.y + w1.y;
-    const vl = Math.hypot(vx, vy) || 1; vx /= vl; vy /= vl;
-    kind = 'bình hành';
+    const vl = Math.hypot(vx, vy);
+    if (vl < 1e-4) return { pts, changed: false, note: '' };
+    vx /= vl; vy /= vl;
+    ux = vy; uy = -vx;
+    if (ux * (p1.x - p0.x) + uy * (p1.y - p0.y) < 0) { ux = -ux; uy = -uy; }
   }
   const r3 = n => Math.round(n * 1000) / 1000;
   return {
@@ -678,7 +680,7 @@ const tryNormalizeQuad = (pts, tolRatio = 0.15, diagTol = 0.12) => {
       { x: r3(cx - ux * W / 2 + vx * H / 2), y: r3(cy - uy * W / 2 + vy * H / 2) }
     ],
     changed: true,
-    note: `${W.toFixed(1)}m × ${H.toFixed(1)}m (${kind})`
+    note: `${W.toFixed(1)}m × ${H.toFixed(1)}m (chữ nhật 90°)`
   };
 };
 
@@ -1352,7 +1354,7 @@ const computeLayout = (layoutMode) => {
     pushUndo();
     ensureRoofCodes();
     const isRoof = zType === 'roof_metal' || zType === 'roof_concrete';
-    const norm = tryNormalizeQuad([...draftPts], 0.15, 0.12);
+    const norm = tryNormalizeQuad([...draftPts], 0.25);
     const finalPts = norm.pts;
     const idx = state.zones.filter(z => z.type === zType).length + 1;
     let code = '', name = `${LAYER_META[zType].label} ${idx}`;
@@ -1712,13 +1714,13 @@ const computeLayout = (layoutMode) => {
       sq.textContent = 'Vuông';
       sq.onclick = e => {
         e.stopPropagation();
-        const norm = tryNormalizeQuad([...z.pts], 0.25, 0.20);
+        const norm = tryNormalizeQuad([...z.pts], 0.45);
         if (norm.changed) {
           pushUndo(); z.pts = norm.pts;
           lastNoticeMsg = `✓ Đã căn ${z.code || z.name}: ${norm.note}.`;
           saveState(); renderAll();
         } else {
-          lastNoticeMsg = `ℹ️ ${z.code || z.name}: 2 cạnh đối diện chênh nhau nhiều (>25%), giữ nguyên hình dạng.`;
+          lastNoticeMsg = `ℹ️ ${z.code || z.name}: 2 cạnh đối diện chênh nhau nhiều (>45%), giữ nguyên hình dạng.`;
           renderAll();
         }
       };
@@ -2187,6 +2189,17 @@ const computeLayout = (layoutMode) => {
   // Init
   if (!state._v32Done) { if (+state.gapM === 0.35) state.gapM = 0.30; state._v32Done = true; const _gi = document.getElementById('inpGap'); if (_gi) _gi.value = state.gapM; saveState(); }
   ensureRoofCodes();
+  if (!state._v33RectDone) {
+    const _fixedNotes = [];
+    state.zones.forEach(z => {
+      if ((z.type === 'roof_metal' || z.type === 'roof_concrete') && z.pts && z.pts.length === 4) {
+        const _n = tryNormalizeQuad(z.pts, 0.30);
+        if (_n.changed) { z.pts = _n.pts; _fixedNotes.push(`${z.code || z.name}: ${_n.note}`); }
+      }
+    });
+    state._v33RectDone = true;
+    if (_fixedNotes.length) { lastNoticeMsg = `✓ Đã tự sửa thành chữ nhật 90°: ${_fixedNotes.join(' · ')}.`; saveState(); }
+  }
   renderAll();
   fitView();
 })();
