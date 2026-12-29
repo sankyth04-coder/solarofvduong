@@ -274,7 +274,7 @@
           </div>
         </div>
         <div class="grid grid-cols-2 gap-2">
-          <label class="block"><span class="text-[11px] text-slate-400">Khe cặp luống (m)</span><input id="inpGap" type="number" step="0.05" min="0.1" value="0.35" class="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white" /></label>
+          <label class="block"><span class="text-[11px] text-slate-400">Khe giữa String / luống (m)</span><input id="inpGap" type="number" step="0.05" min="0.1" value="0.35" class="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white" /></label>
           <label class="block"><span class="text-[11px] text-slate-400">Hành lang chính PCCC (m)</span><input id="inpCorridor" type="number" step="0.1" min="0.6" value="1.5" class="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white" /></label>
           <label class="block"><span class="text-[11px] text-slate-400">Công suất mục tiêu (kWp)</span><input id="inpTargetKwp3" type="number" min="0" placeholder="Trống = phủ kín" class="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white" /></label>
           <label class="block"><span class="text-[11px] text-slate-400">Cách ly lỗ thủng (m)</span><input id="inpObsGap3" type="number" step="0.1" min="0" value="0.5" class="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white" /></label>
@@ -498,7 +498,7 @@
     // Step 3
     layoutMode: 'COL',
     rowsPerCluster: 4,
-    gapM: 0.35,
+    gapM: 0.30,
     corridorM: 1.5,
     topology: 'END_ANCHORED_PRIORITY',
     volt: '1000V',
@@ -605,7 +605,85 @@
     return 0;
   };
 
-    const computeLayout = (layoutMode) => {
+    const SMALL_ROOF_MAX_M2 = 250;
+let lastSheetBounds = null;
+let lastViewMode = '';
+let lastNoticeMsg = '';
+
+const isSmallRoofZone = z => polyArea(z.pts) < SMALL_ROOF_MAX_M2;
+
+const ensureRoofCodes = () => {
+  const used = new Set();
+  let maxN = 0;
+  state.zones.forEach(z => {
+    if ((z.type === 'roof_metal' || z.type === 'roof_concrete') && z.code && /^Z\d+$/.test(z.code) && !used.has(z.code)) {
+      used.add(z.code);
+      maxN = Math.max(maxN, +z.code.slice(1));
+    }
+  });
+  state.zones.forEach(z => {
+    if (z.type === 'roof_metal' || z.type === 'roof_concrete') {
+      if (!z.code || !/^Z\d+$/.test(z.code)) {
+        maxN++;
+        z.code = `Z${maxN}`;
+        used.add(z.code);
+      }
+    }
+  });
+};
+
+const balancedStringSizes = (total, minS, maxS) => {
+  if (total <= 0) return [];
+  if (total <= maxS) return [total];
+  const k = Math.ceil(total / maxS);
+  const base = Math.floor(total / k), rem = total % k;
+  return Array.from({ length: k }, (_, i) => base + (i < rem ? 1 : 0));
+};
+
+const tryNormalizeQuad = (pts, tolRatio = 0.15, diagTol = 0.12) => {
+  if (!pts || pts.length !== 4) return { pts, changed: false, note: '' };
+  const [p0, p1, p2, p3] = pts;
+  const d = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+  const e0 = d(p0, p1), e1 = d(p1, p2), e2 = d(p2, p3), e3 = d(p3, p0);
+  if (Math.min(e0, e1, e2, e3) < 0.8) return { pts, changed: false, note: '' };
+  const diffA = Math.abs(e0 - e2) / Math.max(e0, e2);
+  const diffB = Math.abs(e1 - e3) / Math.max(e1, e3);
+  if (diffA > tolRatio || diffB > tolRatio) return { pts, changed: false, note: '' };
+  const cx = (p0.x + p1.x + p2.x + p3.x) / 4;
+  const cy = (p0.y + p1.y + p2.y + p3.y) / 4;
+  const unit = (a, b) => { const dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1; return { x: dx / l, y: dy / l }; };
+  const u0 = unit(p0, p1), u2 = unit(p3, p2);
+  let ux = u0.x + u2.x, uy = u0.y + u2.y;
+  const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+  const W = (e0 + e2) / 2, H = (e1 + e3) / 2;
+  const diag0 = d(p0, p2), diag1 = d(p1, p3);
+  const diffDiag = Math.abs(diag0 - diag1) / Math.max(diag0, diag1);
+  let vx, vy, kind;
+  if (diffDiag <= diagTol) {
+    vx = -uy; vy = ux;
+    if (vx * (p3.x - p0.x) + vy * (p3.y - p0.y) < 0) { vx = -vx; vy = -vy; }
+    kind = 'vuông chữ nhật';
+  } else {
+    const w0 = unit(p0, p3), w1 = unit(p1, p2);
+    vx = w0.x + w1.x; vy = w0.y + w1.y;
+    const vl = Math.hypot(vx, vy) || 1; vx /= vl; vy /= vl;
+    kind = 'bình hành';
+  }
+  const r3 = n => Math.round(n * 1000) / 1000;
+  return {
+    pts: [
+      { x: r3(cx - ux * W / 2 - vx * H / 2), y: r3(cy - uy * W / 2 - vy * H / 2) },
+      { x: r3(cx + ux * W / 2 - vx * H / 2), y: r3(cy + uy * W / 2 - vy * H / 2) },
+      { x: r3(cx + ux * W / 2 + vx * H / 2), y: r3(cy + uy * W / 2 + vy * H / 2) },
+      { x: r3(cx - ux * W / 2 + vx * H / 2), y: r3(cy - uy * W / 2 + vy * H / 2) }
+    ],
+    changed: true,
+    note: `${W.toFixed(1)}m × ${H.toFixed(1)}m (${kind})`
+  };
+};
+
+const computeLayout = (layoutMode) => {
+  ensureRoofCodes();
   const roofs = state.zones.filter(z => z.type === 'roof_metal' || z.type === 'roof_concrete');
   const obsZones = state.zones.filter(z => z.type === 'obstacle' || z.type === 'monitor');
   const prioZones = state.zones.filter(z => z.type === 'priority');
@@ -614,13 +692,13 @@
   const mW = Math.max(0.5, (+state.modW || 1134) / 1000);
   const pw = layoutMode === 'COL' ? mL : mW;
   const phBase = layoutMode === 'COL' ? mW : mL;
-  const edgeSb = getEdgeSetback();
-  const obsSb = Math.max(0, +state.obsGapM || 0.5);
-  const monSb = getMonitorSetback();
-  const gap = Math.max(0.1, +state.gapM || 0.35);
+  const largeEdgeSb = getEdgeSetback();
+  const obsSbBase = Math.max(0, +state.obsGapM || 0.5);
+  const largeMonSb = state.monitorPolicy === 'KCS_SHADE_STRICT' ? 1.5 : 0.5;
+  const gap = Math.max(0.1, +state.gapM || 0.30);
   const corridor = Math.max(0.6, +state.corridorM || 1.5);
-  const kRows = Math.max(1, +state.rowsPerCluster || 4);
-  const maxComp = Math.max(15, +state.maxCompM || 40);
+  const kRowsLarge = Math.max(1, +state.rowsPerCluster || 4);
+  const maxCompLarge = Math.max(15, +state.maxCompM || 40);
   const targetKwp = getEffectiveTargetKwp();
   const maxPanels = targetKwp > 0 ? Math.floor((targetKwp * 1000) / Math.max(1, state.wp)) : Infinity;
 
@@ -628,7 +706,7 @@
   const vocColdFactor = 1 + 0.0028 * (25 - 10);
   const maxVdc = effVolt === '1500V' ? 1500 : 1100;
   const strMaxByVoc = Math.max(8, Math.floor((maxVdc - 40) / (Math.max(20, +state.voc || 49.5) * vocColdFactor)));
-  const strSize = Math.min(effVolt === '1500V' ? 26 : 18, strMaxByVoc);
+  const strSizeLarge = Math.min(effVolt === '1500V' ? 26 : 18, strMaxByVoc);
   const pitchX = pw + 0.025;
   const clampGapY = 0.025;
 
@@ -645,8 +723,8 @@
     const pts = sA < 0 ? [...poly].reverse() : poly;
     const lines = pts.map((a, i) => {
       const b = pts[(i + 1) % pts.length];
-      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1e-9;
-      const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+      const l = Math.hypot(b.x - a.x, b.y - a.y) || 1e-9;
+      const ux = (b.x - a.x) / l, uy = (b.y - a.y) / l;
       return { p: { x: a.x - uy * d, y: a.y + ux * d }, u: { x: ux, y: uy } };
     });
     const out = [];
@@ -662,20 +740,17 @@
     if (d > 0) {
       if (polyArea(out) < 1) return [];
       for (let i = 0; i < out.length; i++) {
-        const a = out[i], b = out[(i + 1) % out.length];
-        const oa = pts[i], ob = pts[(i + 1) % pts.length];
+        const a = out[i], b = out[(i + 1) % out.length], oa = pts[i], ob = pts[(i + 1) % pts.length];
         if ((b.x - a.x) * (ob.x - oa.x) + (b.y - a.y) * (ob.y - oa.y) <= 0) return [];
       }
     }
     return out;
   };
-  const clipVertInPoly = (vx, poly, margin = 0.12) => {
+  const clipVertInPoly = (vx, poly, margin = 0.15) => {
     const ys = [];
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i], b = poly[(i + 1) % poly.length];
-      if ((a.x <= vx && b.x > vx) || (b.x <= vx && a.x > vx)) {
-        ys.push(a.y + ((vx - a.x) / (b.x - a.x)) * (b.y - a.y));
-      }
+      if ((a.x <= vx && b.x > vx) || (b.x <= vx && a.x > vx)) ys.push(a.y + ((vx - a.x) / (b.x - a.x)) * (b.y - a.y));
     }
     ys.sort((u, v) => u - v);
     const segs = [];
@@ -685,13 +760,11 @@
     }
     return segs;
   };
-  const clipHorizInPoly = (hy, poly, margin = 0.12) => {
+  const clipHorizInPoly = (hy, poly, margin = 0.15) => {
     const xs = [];
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i], b = poly[(i + 1) % poly.length];
-      if ((a.y <= hy && b.y > hy) || (b.y <= hy && a.y > hy)) {
-        xs.push(a.x + ((hy - a.y) / (b.y - a.y)) * (b.x - a.x));
-      }
+      if ((a.y <= hy && b.y > hy) || (b.y <= hy && a.y > hy)) xs.push(a.x + ((hy - a.y) / (b.y - a.y)) * (b.x - a.x));
     }
     xs.sort((u, v) => u - v);
     const segs = [];
@@ -703,19 +776,28 @@
   };
 
   const panels = [], trays = [], walkways = [], waterPipes = [], strings = [];
-  const safePolys = [], obsSafePolys = [];
+  const safePolys = [], obsSafePolys = [], roofLayouts = [];
   let minEdgeGap = Infinity, outOfBoundsCount = 0;
 
   for (const o of obsZones) {
     if (o.pts.length < 3) continue;
-    const pad = o.type === 'monitor' ? monSb : obsSb;
-    const op = insetPoly(o.pts, -pad);
+    const op = insetPoly(o.pts, -(o.type === 'monitor' ? largeMonSb : obsSbBase));
     if (op.length >= 3) obsSafePolys.push(op);
   }
 
   for (const roof of roofs) {
     if (roof.pts.length < 3) continue;
+    const roofArea = polyArea(roof.pts);
+    const isSmall = roofArea < SMALL_ROOF_MAX_M2;
     const isConc = roof.type === 'roof_concrete';
+    const edgeSb = isSmall ? 0.50 : largeEdgeSb;
+    const monSb = isSmall ? 0.50 : largeMonSb;
+    const obsSb = obsSbBase;
+    const kRows = isSmall ? Math.min(kRowsLarge, 2) : kRowsLarge;
+    const maxComp = isSmall ? 9999 : maxCompLarge;
+    const strMinS = isSmall ? 8 : Math.max(8, Math.floor(strSizeLarge * 0.6));
+    const strMaxS = isSmall ? Math.min(16, strMaxByVoc) : strSizeLarge;
+
     const tiltRad = ((isConc ? (+state.tiltDeg || 10) : 0) * Math.PI) / 180;
     const slopeRad = ((+state.roofSlopeDeg || 0) * Math.PI) / 180;
     const ph = isConc ? phBase * Math.cos(tiltRad) : phBase * (state.dxfScaleMode === 'TRUE_SLOPE_UNFOLDED' ? 1 / Math.max(0.5, Math.cos(slopeRad)) : 1);
@@ -728,12 +810,32 @@
     if (spLocal.length >= 3) safePolys.push(spLocal.map(p => rotPt(p, ang)));
 
     const lObs = obsZones.map(z => ({ type: z.type, pts: z.pts.map(p => rotPt(p, -ang)) }));
-    const rawMinX = Math.min(...lPts.map(p => p.x)) + edgeSb;
-    const rawMaxX = Math.max(...lPts.map(p => p.x)) - edgeSb;
-    const rawMinY = Math.min(...lPts.map(p => p.y)) + edgeSb;
-    const rawMaxY = Math.max(...lPts.map(p => p.y)) - edgeSb;
-    const availW = rawMaxX - rawMinX;
-    const availH = rawMaxY - rawMinY;
+    const roofObsLocal = [], roofObsSafeLocal = [];
+    obsZones.forEach(o => {
+      if (o.pts.length < 3) return;
+      const oc = { x: o.pts.reduce((s, p) => s + p.x, 0) / o.pts.length, y: o.pts.reduce((s, p) => s + p.y, 0) / o.pts.length };
+      if (pointInPoly(oc, roof.pts) || o.pts.some(v => pointInPoly(v, roof.pts))) {
+        const lp = o.pts.map(p => rotPt(p, -ang));
+        roofObsLocal.push({ type: o.type, name: o.name, pts: lp });
+        const os = insetPoly(lp, -(o.type === 'monitor' ? monSb : obsSb));
+        if (os.length >= 3) roofObsSafeLocal.push(os);
+      }
+    });
+
+    const rl = {
+      roofId: roof.id, code: roof.code || 'Z', name: roof.name, type: roof.type,
+      area: roofArea, isSmall, edgeSb, ang, localPts: lPts, localSafe: spLocal,
+      localObs: roofObsLocal, localObsSafe: roofObsSafeLocal,
+      localPanels: [], localTrays: [], localWalkways: [], localWater: [], localStrings: [],
+      bMinX: Math.min(...lPts.map(p => p.x)), bMaxX: Math.max(...lPts.map(p => p.x)),
+      bMinY: Math.min(...lPts.map(p => p.y)), bMaxY: Math.max(...lPts.map(p => p.y)),
+      count: 0, kwp: 0, strCount: 0, strSizes: [], minEdgeGap: 0
+    };
+    roofLayouts.push(rl);
+
+    const rawMinX = rl.bMinX + edgeSb, rawMaxX = rl.bMaxX - edgeSb;
+    const rawMinY = rl.bMinY + edgeSb, rawMaxY = rl.bMaxY - edgeSb;
+    const availW = rawMaxX - rawMinX, availH = rawMaxY - rawMinY;
     if (availW < pw || availH < ph) continue;
 
     const rowOffsets = [];
@@ -741,35 +843,29 @@
     while (yCur + ph <= availH + 1e-4) {
       rowOffsets.push({ y: yCur, rIdx, clusterIdx: Math.floor(rIdx / kRows) });
       rIdx++;
-      const nextBaseStep = isConc ? (ph + clusterGapY) : (ph + (rIdx % kRows === 0 ? clusterGapY : clampGapY));
+      const nextStep = isConc ? (ph + clusterGapY) : (ph + (rIdx % kRows === 0 ? clusterGapY : clampGapY));
       ySince += ph + clampGapY;
-      const remainAfterCorr = availH - (yCur + ph + corridor);
-      if (ySince >= maxComp && remainAfterCorr >= 2 * ph + clampGapY) {
-        yCur += ph + corridor;
-        ySince = 0;
-      } else {
-        yCur += nextBaseStep;
-      }
+      const remain = availH - (yCur + ph + corridor);
+      if (!isSmall && ySince >= maxComp && remain >= 2 * ph + clampGapY) { yCur += ph + corridor; ySince = 0; }
+      else yCur += nextStep;
     }
     if (!rowOffsets.length) continue;
     const usedH = rowOffsets[rowOffsets.length - 1].y + ph;
     const shiftY = rawMinY + Math.max(0, (availH - usedH) / 2);
 
     const maxColsNoSplit = Math.floor((availW + 0.025) / pitchX);
-    const splitCenter = availW > maxComp && maxColsNoSplit >= 6;
+    const splitCenter = !isSmall && availW > maxComp && maxColsNoSplit >= 6;
     const colOffsets = [];
     let spineLocalX = null;
     if (splitCenter) {
       const totalCols = Math.max(4, Math.floor((availW - corridor + 0.025) / pitchX));
-      const leftCount = Math.ceil(totalCols / 2);
-      const rightCount = totalCols - leftCount;
+      const leftCount = Math.ceil(totalCols / 2), rightCount = totalCols - leftCount;
       const usedW = leftCount * pitchX - 0.025 + corridor + rightCount * pitchX - 0.025;
       const shiftX = rawMinX + Math.max(0, (availW - usedW) / 2);
       for (let c = 0; c < leftCount; c++) colOffsets.push({ x: shiftX + c * pitchX, cIdx: c, side: 0 });
       const leftEnd = shiftX + leftCount * pitchX - 0.025;
       spineLocalX = leftEnd + corridor / 2;
-      const rightStart = leftEnd + corridor;
-      for (let c = 0; c < rightCount; c++) colOffsets.push({ x: rightStart + c * pitchX, cIdx: leftCount + c, side: 1 });
+      for (let c = 0; c < rightCount; c++) colOffsets.push({ x: leftEnd + corridor + c * pitchX, cIdx: leftCount + c, side: 1 });
     } else {
       const totalCols = Math.max(1, maxColsNoSplit);
       const usedW = totalCols * pitchX - 0.025;
@@ -778,6 +874,7 @@
     }
 
     const roofPanels = [];
+    let rMinGap = Infinity;
     for (const ro of rowOffsets) {
       const y = shiftY + ro.y;
       for (const co of colOffsets) {
@@ -786,20 +883,19 @@
         const lc = [{ x, y }, { x: x + pw, y }, { x: x + pw, y: y + ph }, { x, y: y + ph }];
         const lCtr = { x: x + pw / 2, y: y + ph / 2 };
         const pEdges = [[lc[0], lc[1]], [lc[1], lc[2]], [lc[2], lc[3]], [lc[3], lc[0]]];
-        let panelEdgeGap = Infinity;
+        let panelGap = Infinity;
         let okRoof = pointInPoly(lCtr, lPts) && lc.every(c => pointInPoly(c, lPts));
         if (okRoof) {
           for (let i = 0; i < lPts.length && okRoof; i++) {
             const ra = lPts[i], rb = lPts[(i + 1) % lPts.length];
             for (let k = 0; k < 4; k++) {
               const dd = segDist(pEdges[k][0], pEdges[k][1], ra, rb);
-              if (dd < panelEdgeGap) panelEdgeGap = dd;
+              if (dd < panelGap) panelGap = dd;
               if (dd < edgeSb - 1e-4) { okRoof = false; break; }
             }
           }
         }
         if (!okRoof) continue;
-
         const hitObs = lObs.some(o => {
           if (o.pts.length < 3) return false;
           const pad = o.type === 'monitor' ? monSb : obsSb;
@@ -807,79 +903,128 @@
           if (o.pts.some(ov => pointInPoly(ov, lc))) return true;
           for (let i = 0; i < o.pts.length; i++) {
             const oa = o.pts[i], ob = o.pts[(i + 1) % o.pts.length];
-            for (let k = 0; k < 4; k++) {
-              if (segDist(pEdges[k][0], pEdges[k][1], oa, ob) < pad - 1e-4) return true;
-            }
+            for (let k = 0; k < 4; k++) if (segDist(pEdges[k][0], pEdges[k][1], oa, ob) < pad - 1e-4) return true;
           }
           return false;
         });
         if (!hitObs) {
-          if (panelEdgeGap < minEdgeGap) minEdgeGap = panelEdgeGap;
-          if (panelEdgeGap < edgeSb - 1e-3) outOfBoundsCount++;
+          if (panelGap < rMinGap) rMinGap = panelGap;
+          if (panelGap < minEdgeGap) minEdgeGap = panelGap;
+          if (panelGap < edgeSb - 1e-3) outOfBoundsCount++;
           const wc = rotPt(lCtr, ang);
           const inPrio = prioZones.length > 0 && prioZones.some(pz => pointInPoly(wc, pz.pts));
-          roofPanels.push({
+          const pObj = {
             cx: wc.x, cy: wc.y, w: pw, h: ph, angDeg: ang * 180 / Math.PI,
             roofId: roof.id, lX: x, lY: y, lCx: lCtr.x, lCy: lCtr.y,
             rIdx: ro.rIdx, cIdx: co.cIdx, side: co.side, clusterIdx: ro.clusterIdx, prio: inPrio
-          });
+          };
+          roofPanels.push(pObj);
+          rl.localPanels.push({ x, y, w: pw, h: ph });
         }
       }
     }
     if (!roofPanels.length) continue;
     panels.push(...roofPanels);
+    rl.count = roofPanels.length;
+    rl.kwp = (roofPanels.length * (+state.wp || 640)) / 1000;
+    rl.minEdgeGap = rMinGap;
 
-    const pMinX = Math.min(...roofPanels.map(p => p.lX));
-    const pMaxX = Math.max(...roofPanels.map(p => p.lX + p.w));
-    const pMinY = Math.min(...roofPanels.map(p => p.lY));
-    const pMaxY = Math.max(...roofPanels.map(p => p.lY + p.h));
+    const pMinX = Math.min(...roofPanels.map(p => p.lX)), pMaxX = Math.max(...roofPanels.map(p => p.lX + p.w));
+    const pMinY = Math.min(...roofPanels.map(p => p.lY)), pMaxY = Math.max(...roofPanels.map(p => p.lY + p.h));
     const invLocal = state.inverterPt ? rotPt(state.inverterPt, -ang) : null;
 
-    let trayX, walkX, traySide;
+    let trayX, walkX, traySide, trayXFn = () => trayX;
+    const addLocalSeg = (wArr, lArr, x1, y1, x2, y2) => {
+      lArr.push({ x1, y1, x2, y2 });
+      const a = rotPt({ x: x1, y: y1 }, ang), b = rotPt({ x: x2, y: y2 }, ang);
+      wArr.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+    };
+    const minEdgeDist = pt => {
+      let md = Infinity;
+      for (let i = 0; i < lPts.length; i++) { const dd = distToSeg(pt, lPts[i], lPts[(i + 1) % lPts.length]); if (dd < md) md = dd; }
+      return md;
+    };
+    const buildInsetSide = (side, dist) => {
+      const wantLeft = side === 'LEFT', spanY = Math.max(1, pMaxY - pMinY), midXAll = (pMinX + pMaxX) / 2;
+      let bestEdge = null, bestKey = wantLeft ? Infinity : -Infinity;
+      for (let i = 0; i < lPts.length; i++) {
+        const a = lPts[i], b = lPts[(i + 1) % lPts.length];
+        const dy = Math.abs(b.y - a.y), dx = Math.abs(b.x - a.x);
+        if (dy < spanY * 0.5 || dy <= dx) continue;
+        const mX = (a.x + b.x) / 2;
+        if (wantLeft && mX < midXAll && mX < bestKey) { bestKey = mX; bestEdge = a.y < b.y ? [a, b] : [b, a]; }
+        if (!wantLeft && mX > midXAll && mX > bestKey) { bestKey = mX; bestEdge = a.y < b.y ? [a, b] : [b, a]; }
+      }
+      if (!bestEdge) return null;
+      const [ea, eb] = bestEdge, dx = eb.x - ea.x, dy = eb.y - ea.y, l = Math.hypot(dx, dy) || 1;
+      let nx = -dy / l, ny = dx / l;
+      if ((wantLeft && nx < 0) || (!wantLeft && nx > 0)) { nx = -nx; ny = -ny; }
+      const p1 = { x: ea.x + nx * dist, y: ea.y + ny * dist }, p2 = { x: eb.x + nx * dist, y: eb.y + ny * dist };
+      return { xAtY: y => p1.x + ((y - p1.y) / ((p2.y - p1.y) || 1)) * (p2.x - p1.x), yMin: Math.min(p1.y, p2.y), yMax: Math.max(p1.y, p2.y) };
+    };
+    const addClipVert = (wArr, lArr, vx, yA, yB, minClr) => {
+      for (const [s1, s2] of clipVertInPoly(vx, lPts, 0.12)) {
+        let cy1 = Math.max(s1, yA), cy2 = Math.min(s2, yB);
+        while (cy1 < cy2 && (!pointInPoly({ x: vx, y: cy1 }, lPts) || minEdgeDist({ x: vx, y: cy1 }) < minClr)) cy1 += 0.1;
+        while (cy2 > cy1 && (!pointInPoly({ x: vx, y: cy2 }, lPts) || minEdgeDist({ x: vx, y: cy2 }) < minClr)) cy2 -= 0.1;
+        if (cy2 > cy1 + 0.4) addLocalSeg(wArr, lArr, vx, cy1, vx, cy2);
+      }
+    };
+    const addClipHoriz = (wArr, lArr, hy, xA, xB, minClr) => {
+      for (const [s1, s2] of clipHorizInPoly(hy, lPts, 0.12)) {
+        let cx1 = Math.max(s1, xA), cx2 = Math.min(s2, xB);
+        while (cx1 < cx2 && (!pointInPoly({ x: cx1, y: hy }, lPts) || minEdgeDist({ x: cx1, y: hy }) < minClr)) cx1 += 0.1;
+        while (cx2 > cx1 && (!pointInPoly({ x: cx2, y: hy }, lPts) || minEdgeDist({ x: cx2, y: hy }) < minClr)) cx2 -= 0.1;
+        if (cx2 > cx1 + 0.4) addLocalSeg(wArr, lArr, cx1, hy, cx2, hy);
+      }
+    };
+    const addSideLine = (wArr, lArr, info, yA, yB, fallbackX, minClr) => {
+      if (info) {
+        const y1 = Math.max(yA, info.yMin + 0.25), y2 = Math.min(yB, info.yMax - 0.25);
+        const a = { x: info.xAtY(y1), y: y1 }, b = { x: info.xAtY(y2), y: y2 };
+        if (y2 > y1 + 0.4 && pointInPoly(a, lPts) && pointInPoly(b, lPts) && minEdgeDist(a) >= minClr * 0.8 && minEdgeDist(b) >= minClr * 0.8) {
+          addLocalSeg(wArr, lArr, a.x, a.y, b.x, b.y);
+          return true;
+        }
+      }
+      addClipVert(wArr, lArr, fallbackX, yA, yB, minClr);
+      return false;
+    };
+
+    const minClr = isSmall ? 0.14 : (edgeSb < 1.0 ? 0.22 : 0.28);
     if (spineLocalX !== null) {
       traySide = 'SPINE';
-      trayX = spineLocalX - 0.18;
-      walkX = spineLocalX + 0.30;
+      trayX = spineLocalX - 0.18; walkX = spineLocalX + 0.30;
+      addClipVert(trays, rl.localTrays, trayX, pMinY, pMaxY, minClr);
+      addClipVert(walkways, rl.localWalkways, walkX, pMinY, pMaxY, minClr);
+      addClipVert(waterPipes, rl.localWater, (trayX + walkX) / 2, pMinY, pMaxY, minClr);
     } else {
       const useRight = invLocal ? Math.abs(invLocal.x - pMaxX) < Math.abs(invLocal.x - pMinX) : false;
       traySide = useRight ? 'RIGHT' : 'LEFT';
-      const tOff = edgeSb < 1.0 ? 0.24 : 0.30;
-      const wOff = edgeSb < 1.0 ? 0.56 : 0.72;
-      trayX = useRight ? pMaxX + tOff : pMinX - tOff;
-      walkX = useRight ? pMaxX + wOff : pMinX - wOff;
+      const wDist = isSmall ? 0.17 : (edgeSb < 1.0 ? 0.28 : 0.65);
+      const pDist = isSmall ? 0.27 : (edgeSb < 1.0 ? 0.43 : 0.92);
+      const tDist = isSmall ? 0.36 : (edgeSb < 1.0 ? 0.58 : 1.18);
+      trayX = useRight ? pMaxX + (isSmall ? 0.16 : 0.30) : pMinX - (isSmall ? 0.16 : 0.30);
+      walkX = useRight ? pMaxX + (isSmall ? 0.33 : 0.72) : pMinX - (isSmall ? 0.33 : 0.72);
+      const tInfo = buildInsetSide(traySide, tDist);
+      const wInfo = buildInsetSide(traySide, wDist);
+      const pInfo = buildInsetSide(traySide, pDist);
+      if (addSideLine(trays, rl.localTrays, tInfo, pMinY, pMaxY, trayX, minClr)) trayXFn = tInfo.xAtY;
+      addSideLine(walkways, rl.localWalkways, wInfo, pMinY, pMaxY, walkX, minClr);
+      addSideLine(waterPipes, rl.localWater, pInfo, pMinY, pMaxY, (trayX + walkX) / 2, minClr);
     }
-
-    const addLocalSeg = (arr, x1, y1, x2, y2) => {
-      const a = rotPt({ x: x1, y: y1 }, ang), b = rotPt({ x: x2, y: y2 }, ang);
-      arr.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
-    };
-    const addClippedVert = (arr, vx, yA, yB, margin = 0.12) => {
-      for (const [s1, s2] of clipVertInPoly(vx, lPts, margin)) {
-        const cy1 = Math.max(s1, yA), cy2 = Math.min(s2, yB);
-        if (cy2 > cy1 + 0.4) addLocalSeg(arr, vx, cy1, vx, cy2);
-      }
-    };
-    const addClippedHoriz = (arr, hy, xA, xB, margin = 0.12) => {
-      for (const [s1, s2] of clipHorizInPoly(hy, lPts, margin)) {
-        const cx1 = Math.max(s1, xA), cx2 = Math.min(s2, xB);
-        if (cx2 > cx1 + 0.4) addLocalSeg(arr, cx1, hy, cx2, hy);
-      }
-    };
-    addClippedVert(trays, trayX, pMinY, pMaxY, 0.12);
-    addClippedVert(walkways, walkX, pMinY, pMaxY, 0.12);
-    addClippedVert(waterPipes, (trayX + walkX) / 2, pMinY, pMaxY, 0.12);
 
     if (state.walkPolicy === 'LEGACY_ALL_BAYS') {
       const cIds = [...new Set(roofPanels.map(p => p.clusterIdx))].sort((a, b) => a - b);
       for (let ci = 0; ci < cIds.length - 1; ci++) {
         const curMaxY = Math.max(...roofPanels.filter(p => p.clusterIdx === cIds[ci]).map(p => p.lY + p.h));
         const nxtMinY = Math.min(...roofPanels.filter(p => p.clusterIdx === cIds[ci + 1]).map(p => p.lY));
-        addClippedHoriz(walkways, (curMaxY + nxtMinY) / 2, pMinX, pMaxX, 0.12);
+        addClipHoriz(walkways, rl.localWalkways, (curMaxY + nxtMinY) / 2, pMinX, pMaxX, minClr);
       }
     }
 
-    const invWorld = state.inverterPt || rotPt({ x: trayX, y: pMaxY }, ang);
-    const makeString = (orderedPanels, forceTrayX) => {
+    const invWorld = state.inverterPt || rotPt({ x: trayXFn(pMaxY), y: pMaxY }, ang);
+    const makeString = (orderedPanels, forceTrayXFn) => {
       if (!orderedPanels.length) return;
       const ptsLocal = [];
       for (let i = 0; i < orderedPanels.length; i++) {
@@ -896,28 +1041,26 @@
         ptsLocal.push({ x: cur.lCx, y: cur.lCy });
       }
       const p0 = orderedPanels[0], pEnd = orderedPanels[orderedPanels.length - 1];
-      const wTray0 = rotPt({ x: forceTrayX, y: p0.lCy }, ang);
-      const wTrayEnd = rotPt({ x: forceTrayX, y: pEnd.lCy }, ang);
-      const homePos = [rotPt({ x: p0.lCx, y: p0.lCy }, ang), wTray0];
-      const homeNeg = [rotPt({ x: pEnd.lCx, y: pEnd.lCy }, ang), wTrayEnd];
+      const tx0 = forceTrayXFn(p0.lCy), txEnd = forceTrayXFn(pEnd.lCy);
+      const lHomePos = [{ x: p0.lCx, y: p0.lCy }, { x: tx0, y: p0.lCy }];
+      const lHomeNeg = [{ x: pEnd.lCx, y: pEnd.lCy }, { x: txEnd, y: pEnd.lCy }];
       const wPts = ptsLocal.map(p => rotPt(p, ang));
+      const wTray0 = rotPt(lHomePos[1], ang), wTrayEnd = rotPt(lHomeNeg[1], ang);
       const runM = wPts.reduce((s, p, idx) => idx === 0 ? s : s + Math.hypot(p.x - wPts[idx - 1].x, p.y - wPts[idx - 1].y), 0);
-      const homeRun = Math.abs(p0.lCx - forceTrayX) + Math.abs(pEnd.lCx - forceTrayX) + Math.hypot(wTray0.x - invWorld.x, wTray0.y - invWorld.y) + Math.hypot(wTrayEnd.x - invWorld.x, wTrayEnd.y - invWorld.y);
+      const homeRun = Math.abs(p0.lCx - tx0) + Math.abs(pEnd.lCx - txEnd) + Math.hypot(wTray0.x - invWorld.x, wTray0.y - invWorld.y) + Math.hypot(wTrayEnd.x - invWorld.x, wTrayEnd.y - invWorld.y);
       const oneWayDist = Math.max(runM / 2 + homeRun / 2, 12);
       const rho = 0.021, imp = +state.imp || 15.5, vmpStr = (+state.vmp || 41.2) * orderedPanels.length;
       const vDrop = S => (2 * oneWayDist * imp * rho) / (S * Math.max(1, vmpStr)) * 100;
       let cableMm2 = 4;
       if (vDrop(4) >= 1.5) cableMm2 = 6;
       if (vDrop(6) >= 1.5) cableMm2 = 10;
+      rl.localStrings.push({ pts: ptsLocal, pos: { x: p0.lCx, y: p0.lCy }, neg: { x: pEnd.lCx, y: pEnd.lCy }, homePos: lHomePos, homeNeg: lHomeNeg });
+      rl.strSizes.push(orderedPanels.length);
       strings.push({
-        pts: wPts,
-        pos: rotPt({ x: p0.lCx, y: p0.lCy }, ang),
-        neg: rotPt({ x: pEnd.lCx, y: pEnd.lCy }, ang),
-        homePos, homeNeg,
-        isULoop: Math.abs(p0.lCx - pEnd.lCx) < pw * 1.1 && Math.abs(p0.lCy - pEnd.lCy) < ph * 2.2,
-        cableMm2,
-        cableLenM: runM + homeRun,
-        vDropPct: vDrop(cableMm2)
+        pts: wPts, pos: rotPt({ x: p0.lCx, y: p0.lCy }, ang), neg: rotPt({ x: pEnd.lCx, y: pEnd.lCy }, ang),
+        homePos: [rotPt(lHomePos[0], ang), wTray0], homeNeg: [rotPt(lHomeNeg[0], ang), wTrayEnd],
+        isULoop: Math.abs(p0.lCx - pEnd.lCx) < pw * 1.2 && Math.abs(p0.lCy - pEnd.lCy) < ph * 2.4,
+        cableMm2, cableLenM: runM + homeRun, vDropPct: vDrop(cableMm2)
       });
     };
 
@@ -930,56 +1073,78 @@
       const rowKeys = [...byRow.keys()].sort((a, b) => a - b);
       rowKeys.forEach(rk => byRow.get(rk).sort((a, b) => startAtRight ? b.lCx - a.lCx : a.lCx - b.lCx));
 
-      const halfMax = Math.max(2, Math.floor(strSize / 2));
+      const sideGroups = [];
       const leftover = [];
       for (let ri = 0; ri < rowKeys.length; ri += 2) {
         const rTop = byRow.get(rowKeys[ri]);
         if (ri + 1 >= rowKeys.length) { leftover.push(...rTop); continue; }
         const rBot = byRow.get(rowKeys[ri + 1]);
         const botByCol = new Map(rBot.map(p => [p.cIdx, p]));
-        const pairedCols = rTop.filter(p => botByCol.has(p.cIdx)).map(p => p.cIdx);
+        const paired = rTop.filter(p => botByCol.has(p.cIdx)).map(p => p.cIdx);
         const usedTop = new Set(), usedBot = new Set();
 
-        if (pairedCols.length >= 2) {
-          const bandStep = Math.min(halfMax, pairedCols.length);
-          for (let b = 0; b < pairedCols.length; ) {
-            const segCols = pairedCols.slice(b, b + bandStep);
-            const contiguous = [segCols[0]];
-            for (let k = 1; k < segCols.length; k++) {
-              if (Math.abs(segCols[k] - segCols[k - 1]) === 1) contiguous.push(segCols[k]);
-              else break;
+        let runStart = 0;
+        while (runStart < paired.length) {
+          let runEnd = runStart + 1;
+          while (runEnd < paired.length && Math.abs(paired[runEnd] - paired[runEnd - 1]) === 1) runEnd++;
+          const runCols = paired.slice(runStart, runEnd);
+          const totalRunPanels = runCols.length * 2;
+          if (totalRunPanels >= strMinS || runCols.length >= 2) {
+            const targetColsMax = Math.max(1, Math.floor(strMaxS / 2));
+            const colSizes = balancedStringSizes(runCols.length, Math.max(1, Math.ceil(strMinS / 2)), targetColsMax);
+            let off = 0;
+            for (const cs of colSizes) {
+              const seg = runCols.slice(off, off + cs);
+              const tArr = seg.map(ci => rTop.find(p => p.cIdx === ci));
+              const bArr = [...seg].reverse().map(ci => botByCol.get(ci));
+              tArr.forEach(p => usedTop.add(p)); bArr.forEach(p => usedBot.add(p));
+              sideGroups.push([...tArr, ...bArr]);
+              off += cs;
             }
-            if (contiguous.length >= 2) {
-              const topArr = contiguous.map(ci => rTop.find(p => p.cIdx === ci));
-              const botArr = [...contiguous].reverse().map(ci => botByCol.get(ci));
-              topArr.forEach(p => usedTop.add(p));
-              botArr.forEach(p => usedBot.add(p));
-              makeString([...topArr, ...botArr], trayX);
-            }
-            b += contiguous.length;
           }
+          runStart = runEnd;
         }
         rTop.filter(p => !usedTop.has(p)).forEach(p => leftover.push(p));
         rBot.filter(p => !usedBot.has(p)).forEach(p => leftover.push(p));
       }
 
-      if (leftover.length) {
-        const lMap = new Map();
-        leftover.forEach(p => { if (!lMap.has(p.rIdx)) lMap.set(p.rIdx, []); lMap.get(p.rIdx).push(p); });
-        const lKeys = [...lMap.keys()].sort((a, b) => a - b);
+      const hasUndersized = sideGroups.some(g => g.length < strMinS) || (leftover.length > 0 && leftover.length < strMinS);
+      if ((isSmall && sp.length >= strMinS && hasUndersized) || (!sideGroups.length && sp.length)) {
         const snake = [];
-        lKeys.forEach((rk, idx) => {
-          const arr = lMap.get(rk).sort((a, b) => (idx % 2 === 0) ? (startAtRight ? b.lCx - a.lCx : a.lCx - b.lCx) : (startAtRight ? a.lCx - b.lCx : b.lCx - a.lCx));
+        rowKeys.forEach((rk, idx) => {
+          const arr = [...byRow.get(rk)].sort((a, b) => (idx % 2 === 0) ? (startAtRight ? b.lCx - a.lCx : a.lCx - b.lCx) : (startAtRight ? a.lCx - b.lCx : b.lCx - a.lCx));
           snake.push(...arr);
         });
-        for (let i = 0; i < snake.length; i += strSize) makeString(snake.slice(i, i + strSize), trayX);
+        const sizes = balancedStringSizes(snake.length, strMinS, strMaxS);
+        let pos = 0;
+        for (const sz of sizes) { makeString(snake.slice(pos, pos + sz), trayXFn); pos += sz; }
+      } else {
+        sideGroups.forEach(g => makeString(g, trayXFn));
+        if (leftover.length) {
+          const lMap = new Map();
+          leftover.forEach(p => { if (!lMap.has(p.rIdx)) lMap.set(p.rIdx, []); lMap.get(p.rIdx).push(p); });
+          const lKeys = [...lMap.keys()].sort((a, b) => a - b);
+          const snake = [];
+          lKeys.forEach((rk, idx) => {
+            const arr = lMap.get(rk).sort((a, b) => (idx % 2 === 0) ? (startAtRight ? b.lCx - a.lCx : a.lCx - b.lCx) : (startAtRight ? a.lCx - b.lCx : b.lCx - a.lCx));
+            snake.push(...arr);
+          });
+          const sizes = balancedStringSizes(snake.length, strMinS, strMaxS);
+          let pos = 0;
+          for (const sz of sizes) { makeString(snake.slice(pos, pos + sz), trayXFn); pos += sz; }
+        }
       }
     }
+    rl.strCount = rl.localStrings.length;
 
     if (state.inverterPt) {
       const entryY = Math.max(pMinY, Math.min(pMaxY, invLocal.y));
-      addLocalSeg(trays, trayX, entryY, invLocal.x, entryY);
-      if (Math.abs(entryY - invLocal.y) > 0.2) addLocalSeg(trays, invLocal.x, entryY, invLocal.x, invLocal.y);
+      const a = rotPt({ x: trayXFn(entryY), y: entryY }, ang), b = rotPt({ x: invLocal.x, y: entryY }, ang);
+      trays.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+      if (Math.abs(entryY - invLocal.y) > 0.2) {
+        const cPt = rotPt({ x: invLocal.x, y: invLocal.y }, ang);
+        trays.push({ x1: b.x, y1: b.y, x2: cPt.x, y2: cPt.y });
+      }
     }
   }
 
@@ -993,7 +1158,7 @@
   const dcDropMax = strCount ? Math.max(...strings.map(s => s.vDropPct)) : 0;
   const acDist = (state.inverterPt && state.tbaPt) ? Math.hypot(state.inverterPt.x - state.tbaPt.x, state.inverterPt.y - state.tbaPt.y) : 20;
   const acDropPct = invCount ? Math.min(2.5, (acDist * 0.009) + 0.15) : 0;
-  const vocColdStr = strSize * (+state.voc || 49.5) * vocColdFactor;
+  const vocColdStr = strSizeLarge * (+state.voc || 49.5) * vocColdFactor;
   const railBars = Math.ceil((count * (layoutMode === 'COL' ? mL : mW) * 2) / 4.2);
   const trayLen = trays.reduce((s, t) => s + Math.hypot(t.x2 - t.x1, t.y2 - t.y1), 0);
   const walkLen = walkways.reduce((s, w) => s + Math.hypot(w.x2 - w.x1, w.y2 - w.y1), 0);
@@ -1002,9 +1167,9 @@
   const score = Math.max(0, Math.min(100, 86 - (dcDropMax > 1.5 ? 12 : 0) - (vocColdStr > maxVdc ? 25 : 0) - ((dcAc < 1.0 || dcAc > 1.32) ? 8 : 0) + (uLoopPct * 0.08)));
 
   return {
-    layoutMode, panels, trays, walkways, waterPipes, strings, safePolys, obsSafePolys,
+    layoutMode, panels, trays, walkways, waterPipes, strings, safePolys, obsSafePolys, roofLayouts,
     minEdgeGap: panels.length ? minEdgeGap : 0, outOfBoundsCount,
-    count, kwp, invCount, invKw, dcAc, strCount, strSize, uLoopPct, dcDropMax, acDropPct, acDist,
+    count, kwp, invCount, invKw, dcAc, strCount, strSize: strSizeLarge, uLoopPct, dcDropMax, acDropPct, acDist,
     vocColdStr, maxVdc, effVolt, railBars, trayLen, traySpec: getTraySpec(strCount), walkLen,
     waterLen, valveCount: Math.max(1, Math.ceil(waterLen / 27)), cableDcTotal, score,
     upgradedStrings: strings.filter(s => s.cableMm2 > 4).length, farSubIvt: acDist > 48
@@ -1182,42 +1347,60 @@
   window.addEventListener('keyup', e => { if (e.key === 'Shift') shiftDown = false; });
 
   const finishPoly = () => {
-    const zType = MODE_TO_TYPE[state.mode];
-    if (zType && draftPts.length >= 3) {
-      pushUndo();
-      const idx = state.zones.filter(z => z.type === zType).length + 1;
-      const id = 'z_' + Date.now();
-      state.zones.push({ id, type: zType, name: `${LAYER_META[zType].label} ${idx}`, pts: [...draftPts] });
-      state.selectedId = id;
-      state.selectedEdgeIdx = null;
-      saveState();
+  const zType = MODE_TO_TYPE[state.mode];
+  if (zType && draftPts.length >= 3) {
+    pushUndo();
+    ensureRoofCodes();
+    const isRoof = zType === 'roof_metal' || zType === 'roof_concrete';
+    const norm = tryNormalizeQuad([...draftPts], 0.15, 0.12);
+    const finalPts = norm.pts;
+    const idx = state.zones.filter(z => z.type === zType).length + 1;
+    let code = '', name = `${LAYER_META[zType].label} ${idx}`;
+    if (isRoof) {
+      const nums = state.zones.filter(z => z.code && /^Z\d+$/.test(z.code)).map(z => +z.code.slice(1));
+      code = `Z${nums.length ? Math.max(...nums) + 1 : 1}`;
+      name = `${LAYER_META[zType].label} ${idx}`;
     }
-    draftPts = []; hoverWorld = null;
-    state.mode = 'VIEW';
-    renderAll();
-  };
+    const id = 'z_' + Date.now();
+    state.zones.push({ id, code, type: zType, name, pts: finalPts });
+    state.selectedId = id;
+    state.selectedEdgeIdx = null;
+    lastNoticeMsg = norm.changed
+      ? `✓ Đã lưu ${code || name} và tự cân bằng cạnh đối diện: ${norm.note}.`
+      : `✓ Đã lưu ${code || name} (${polyArea(finalPts).toFixed(0)} m²).`;
+    saveState();
+  }
+  draftPts = []; hoverWorld = null;
+  state.mode = 'VIEW';
+  renderAll();
+};
 
   // --- Fit View (ONLY called on button click or initial empty load — NEVER on edit!) ---
   const fitView = () => {
-    const pts = state.zones.flatMap(z => z.pts);
-    if (state.inverterPt) pts.push(state.inverterPt);
-    if (state.tbaPt) pts.push(state.tbaPt);
-    if (state.step === 1 && state.surface === 'MAP') {
-      if (pts.length) {
-        map.fitBounds(L.latLngBounds(pts.map(p => enuToLatLng(p.x, p.y))).pad(0.25));
-      } else {
-        map.setView([state.origin.lat, state.origin.lng], 19);
-      }
-      return;
-    }
+  if (state.step >= 2 && lastSheetBounds) {
     const r = svg.getBoundingClientRect();
-    if (!pts.length) { state.cam = { x: r.width/2, y: r.height/2, scale: 16 }; applyCam(); return; }
-    const minX = Math.min(...pts.map(p=>p.x)), maxX = Math.max(...pts.map(p=>p.x));
-    const minY = Math.min(...pts.map(p=>p.y)), maxY = Math.max(...pts.map(p=>p.y));
-    const s = Math.max(2, Math.min(80, Math.min((r.width-100)/Math.max(10,maxX-minX), (r.height-100)/Math.max(10,maxY-minY))));
-    state.cam = { scale: s, x: r.width/2 - ((minX+maxX)/2)*s, y: r.height/2 - ((minY+maxY)/2)*s };
-    applyCam(); saveState();
-  };
+    const w = Math.max(8, lastSheetBounds.maxX - lastSheetBounds.minX);
+    const h = Math.max(8, lastSheetBounds.maxY - lastSheetBounds.minY);
+    const s = Math.max(2, Math.min(80, Math.min((r.width - 90) / w, (r.height - 110) / h)));
+    state.cam = { scale: s, x: r.width / 2 - ((lastSheetBounds.minX + lastSheetBounds.maxX) / 2) * s, y: r.height / 2 - ((lastSheetBounds.minY + lastSheetBounds.maxY) / 2) * s };
+    applyCam(); saveState(); return;
+  }
+  const pts = state.zones.flatMap(z => z.pts);
+  if (state.inverterPt) pts.push(state.inverterPt);
+  if (state.tbaPt) pts.push(state.tbaPt);
+  if (state.step === 1 && state.surface === 'MAP') {
+    if (pts.length) map.fitBounds(L.latLngBounds(pts.map(p => enuToLatLng(p.x, p.y))).pad(0.25));
+    else map.setView([state.origin.lat, state.origin.lng], 19);
+    return;
+  }
+  const r = svg.getBoundingClientRect();
+  if (!pts.length) { state.cam = { x: r.width / 2, y: r.height / 2, scale: 16 }; applyCam(); return; }
+  const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x));
+  const minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y));
+  const s = Math.max(2, Math.min(80, Math.min((r.width - 100) / Math.max(10, maxX - minX), (r.height - 100) / Math.max(10, maxY - minY))));
+  state.cam = { scale: s, x: r.width / 2 - ((minX + maxX) / 2) * s, y: r.height / 2 - ((minY + maxY) / 2) * s };
+  applyCam(); saveState();
+};
 
   // --- Render Leaflet Map ---
   const renderMapDraft = () => {
@@ -1261,7 +1444,7 @@
 
       const cx = z.pts.reduce((s,p)=>s+p.x,0)/z.pts.length;
       const cy = z.pts.reduce((s,p)=>s+p.y,0)/z.pts.length;
-      L.marker(enuToLatLng(cx, cy), { interactive: false, icon: L.divIcon({ className: '', html: `<div class="zone-label-map">${z.name}<br>${polyArea(z.pts).toFixed(0)} m²</div>` }) }).addTo(mapZonesGroup);
+      L.marker(enuToLatLng(cx, cy), { interactive: false, icon: L.divIcon({ className: '', html: `<div class="zone-label-map">${z.code ? `<span style="color:#fde047;font-weight:800">[${z.code}]</span> ` : ""}${z.name}<br>${polyArea(z.pts).toFixed(0)} m²</div>` }) }).addTo(mapZonesGroup);
 
       if (isSel || z.type.startsWith('roof_')) {
         for (let i = 0; i < z.pts.length; i++) {
@@ -1301,148 +1484,252 @@
 
   // --- Render SVG CAD 2D ---
   const renderCAD = () => {
-    bgLayer.innerHTML = zonesLayer.innerHTML = panelsLayer.innerHTML = mepLayer.innerHTML = dimsLayer.innerHTML = editLayer.innerHTML = draftLayer.innerHTML = '';
+  bgLayer.innerHTML = zonesLayer.innerHTML = panelsLayer.innerHTML = mepLayer.innerHTML = dimsLayer.innerHTML = editLayer.innerHTML = draftLayer.innerHTML = '';
+  const active = state.layoutMode === 'COL' ? lastComputed.col : lastComputed.row;
 
-    if (state.bgImgData) {
-      const w = +state.bgWidthM || 80, h = w * (state.bgAspect || 0.6);
-      bgLayer.appendChild(el('image', { href: state.bgImgData, x: -w/2, y: -h/2, width: w, height: h, opacity: state.bgOpacity, preserveAspectRatio: 'none' }));
-    }
+  // Steps 2, 3, 4: Aligned straight parallel side-by-side sheet view with Z1, Z2, Z3... badges
+  if (state.step >= 2 && active && active.roofLayouts && active.roofLayouts.length) {
+    const gapSheet = 6.5;
+    let totalW = 0, maxH = 0;
+    const placements = active.roofLayouts.map((rl, i) => {
+      const rw = rl.bMaxX - rl.bMinX, rh = rl.bMaxY - rl.bMinY;
+      const p = { rl, w: rw, h: rh, x0: totalW };
+      totalW += rw + (i < active.roofLayouts.length - 1 ? gapSheet : 0);
+      if (rh > maxH) maxH = rh;
+      return p;
+    });
+    const shiftAllX = -totalW / 2;
+    let sbMinX = Infinity, sbMaxX = -Infinity, sbMinY = Infinity, sbMaxY = -Infinity;
 
-    for (const z of state.zones) {
-      const meta = LAYER_META[z.type] || LAYER_META.roof_metal;
-      const isSel = z.id === state.selectedId;
+    for (const pl of placements) {
+      const rl = pl.rl;
+      const ox = shiftAllX + pl.x0 - rl.bMinX;
+      const oy = -(rl.bMinY + rl.bMaxY) / 2;
+      const tx = x => x + ox, ty = y => y + oy;
+      const topY = ty(rl.bMinY), botY = ty(rl.bMaxY), leftX = tx(rl.bMinX), rightX = tx(rl.bMaxX);
+      sbMinX = Math.min(sbMinX, leftX); sbMaxX = Math.max(sbMaxX, rightX);
+      sbMinY = Math.min(sbMinY, topY - 3.6); sbMaxY = Math.max(sbMaxY, botY + 2.0);
+
+      const meta = LAYER_META[rl.type] || LAYER_META.roof_metal;
       zonesLayer.appendChild(el('polygon', {
-        points: z.pts.map(p => `${p.x},${p.y}`).join(' '),
-        fill: z.type.startsWith('roof_') ? '#0f1e36' : meta.fill,
-        'fill-opacity': state.bgImgData ? 0.45 : 1,
-        stroke: isSel ? '#facc15' : meta.color,
-        'stroke-width': isSel ? 0.22 : 0.14
+        points: rl.localPts.map(p => `${tx(p.x).toFixed(2)},${ty(p.y).toFixed(2)}`).join(' '),
+        fill: '#0f1e36', stroke: meta.color, 'stroke-width': 0.16
       }));
+      rl.localObs.forEach(o => {
+        const om = LAYER_META[o.type] || LAYER_META.obstacle;
+        zonesLayer.appendChild(el('polygon', {
+          points: o.pts.map(p => `${tx(p.x).toFixed(2)},${ty(p.y).toFixed(2)}`).join(' '),
+          fill: om.fill, stroke: om.color, 'stroke-width': 0.12
+        }));
+      });
 
-      if (state.showDims || state.step <= 2) {
-        const cx = z.pts.reduce((s,p)=>s+p.x,0)/z.pts.length, cy = z.pts.reduce((s,p)=>s+p.y,0)/z.pts.length;
-        const lbl = el('text', { x: cx, y: cy, 'text-anchor':'middle', fill:'#fef08a', 'font-size':'0.95', 'font-weight':'bold', 'pointer-events':'none', style:'paint-order:stroke;stroke:#020617;stroke-width:0.25' });
-        lbl.textContent = `${z.name} (${polyArea(z.pts).toFixed(0)}m²)`;
-        dimsLayer.appendChild(lbl);
-
-        if (isSel || state.step === 1) {
-          for (let i = 0; i < z.pts.length; i++) {
-            const a = z.pts[i], b = z.pts[(i+1)%z.pts.length];
-            const t = el('text', { x:(a.x+b.x)/2, y:(a.y+b.y)/2 - 0.3, 'text-anchor':'middle', fill:'#facc15', 'font-size':'0.62', 'font-family':'monospace', 'pointer-events':'none', style:'paint-order:stroke;stroke:#020617;stroke-width:0.18' });
-            t.textContent = `${Math.hypot(b.x-a.x,b.y-a.y).toFixed(1)}m`;
-            dimsLayer.appendChild(t);
-          }
-        }
-      }
-    }
-
-    // Show panels & MEP in Steps 3 & 4 (and subtle preview in Step 2)
-    const active = state.layoutMode === 'COL' ? lastComputed.col : lastComputed.row;
-    if (active && state.step >= 2) {
-      const opacity = state.step === 2 ? 0.28 : 1;
-      for (const p of active.panels) {
-        panelsLayer.appendChild(el('rect', {
-          x: p.cx - p.w/2, y: p.cy - p.h/2, width: p.w, height: p.h,
-          fill: '#1e3a8a', stroke: '#60a5fa', 'stroke-width': 0.05, opacity,
-          transform: p.angDeg ? `rotate(${p.angDeg.toFixed(2)} ${p.cx.toFixed(2)} ${p.cy.toFixed(2)})` : ''
+      if (rl.localSafe && rl.localSafe.length >= 3) {
+        mepLayer.appendChild(el('polygon', {
+          points: rl.localSafe.map(p => `${tx(p.x).toFixed(2)},${ty(p.y).toFixed(2)}`).join(' '),
+          fill: 'none', stroke: '#fb923c', 'stroke-width': 0.10, 'stroke-dasharray': '0.55 0.3', 'stroke-opacity': 0.92, 'pointer-events': 'none'
         }));
       }
-      if (state.step >= 2 && active.safePolys) {
-        active.safePolys.forEach(sp => mepLayer.appendChild(el('polygon', { points: sp.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#fb923c', 'stroke-width':0.10, 'stroke-dasharray':'0.6 0.35', 'stroke-opacity':0.9, 'pointer-events':'none' })));
-      }
-      if (state.step >= 2 && active.obsSafePolys) {
-        active.obsSafePolys.forEach(op => mepLayer.appendChild(el('polygon', { points: op.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#f87171', 'stroke-width':0.09, 'stroke-dasharray':'0.4 0.3', 'stroke-opacity':0.9, 'pointer-events':'none' })));
-      }
+      rl.localObsSafe.forEach(os => {
+        mepLayer.appendChild(el('polygon', {
+          points: os.map(p => `${tx(p.x).toFixed(2)},${ty(p.y).toFixed(2)}`).join(' '),
+          fill: 'none', stroke: '#f87171', 'stroke-width': 0.08, 'stroke-dasharray': '0.35 0.25', 'pointer-events': 'none'
+        }));
+      });
+
+      const pOpacity = state.step === 2 ? 0.32 : 1;
+      rl.localPanels.forEach(p => {
+        panelsLayer.appendChild(el('rect', {
+          x: tx(p.x).toFixed(2), y: ty(p.y).toFixed(2), width: p.w.toFixed(3), height: p.h.toFixed(3),
+          fill: '#1e3a8a', stroke: '#60a5fa', 'stroke-width': 0.045, opacity: pOpacity
+        }));
+      });
+
       if (state.step >= 3 && state.showMep) {
-        active.walkways.forEach(w => mepLayer.appendChild(el('line', { x1:w.x1,y1:w.y1,x2:w.x2,y2:w.y2, stroke:'#a3e635','stroke-width':0.28,'stroke-opacity':0.85 })));
-        active.trays.forEach(t => mepLayer.appendChild(el('line', { x1:t.x1,y1:t.y1,x2:t.x2,y2:t.y2, stroke:'#fbbf24','stroke-width':0.32 })));
+        const wStroke = rl.isSmall ? 0.14 : 0.26;
+        const tStroke = rl.isSmall ? 0.16 : 0.28;
+        rl.localWalkways.forEach(w => mepLayer.appendChild(el('line', { x1: tx(w.x1), y1: ty(w.y1), x2: tx(w.x2), y2: ty(w.y2), stroke: '#a3e635', 'stroke-width': wStroke, 'stroke-opacity': 0.9 })));
+        rl.localTrays.forEach(t => mepLayer.appendChild(el('line', { x1: tx(t.x1), y1: ty(t.y1), x2: tx(t.x2), y2: ty(t.y2), stroke: '#fbbf24', 'stroke-width': tStroke })));
       }
       if (state.step >= 3 && state.showStrings) {
-        active.strings.forEach(st => {
-          if (st.homePos && st.homePos.length === 2) mepLayer.appendChild(el('polyline', { points: st.homePos.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#ef4444', 'stroke-width':0.07, 'stroke-dasharray':'0.3 0.22', 'stroke-opacity':0.75 }));
-          if (st.homeNeg && st.homeNeg.length === 2) mepLayer.appendChild(el('polyline', { points: st.homeNeg.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#22d3ee', 'stroke-width':0.07, 'stroke-dasharray':'0.3 0.22', 'stroke-opacity':0.75 }));
-          mepLayer.appendChild(el('polyline', { points: st.pts.map(p=>`${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '), fill:'none', stroke:'#38bdf8', 'stroke-width':0.10, 'stroke-opacity':0.92, 'stroke-linejoin':'round' }));
-          const hp = st.homePos ? st.homePos[1] : st.pos;
-          const hn = st.homeNeg ? st.homeNeg[1] : st.neg;
-          mepLayer.appendChild(el('circle', { cx:st.pos.x, cy:st.pos.y, r:0.20, fill:'#ef4444' }));
-          mepLayer.appendChild(el('circle', { cx:st.neg.x, cy:st.neg.y, r:0.20, fill:'#22d3ee' }));
-          mepLayer.appendChild(el('circle', { cx:hp.x, cy:hp.y, r:0.15, fill:'#ef4444', stroke:'#fff', 'stroke-width':0.04 }));
-          mepLayer.appendChild(el('circle', { cx:hn.x, cy:hn.y, r:0.15, fill:'#22d3ee', stroke:'#fff', 'stroke-width':0.04 }));
+        rl.localStrings.forEach(st => {
+          mepLayer.appendChild(el('polyline', { points: st.homePos.map(p => `${tx(p.x).toFixed(2)},${ty(p.y).toFixed(2)}`).join(' '), fill: 'none', stroke: '#ef4444', 'stroke-width': 0.07, 'stroke-dasharray': '0.3 0.2', 'stroke-opacity': 0.8 }));
+          mepLayer.appendChild(el('polyline', { points: st.homeNeg.map(p => `${tx(p.x).toFixed(2)},${ty(p.y).toFixed(2)}`).join(' '), fill: 'none', stroke: '#22d3ee', 'stroke-width': 0.07, 'stroke-dasharray': '0.3 0.2', 'stroke-opacity': 0.8 }));
+          mepLayer.appendChild(el('polyline', { points: st.pts.map(p => `${tx(p.x).toFixed(2)},${ty(p.y).toFixed(2)}`).join(' '), fill: 'none', stroke: '#38bdf8', 'stroke-width': 0.095, 'stroke-opacity': 0.95, 'stroke-linejoin': 'round' }));
+          mepLayer.appendChild(el('circle', { cx: tx(st.pos.x), cy: ty(st.pos.y), r: 0.19, fill: '#ef4444' }));
+          mepLayer.appendChild(el('circle', { cx: tx(st.neg.x), cy: ty(st.neg.y), r: 0.19, fill: '#22d3ee' }));
+          mepLayer.appendChild(el('circle', { cx: tx(st.homePos[1].x), cy: ty(st.homePos[1].y), r: 0.14, fill: '#ef4444', stroke: '#fff', 'stroke-width': 0.04 }));
+          mepLayer.appendChild(el('circle', { cx: tx(st.homeNeg[1].x), cy: ty(st.homeNeg[1].y), r: 0.14, fill: '#22d3ee', stroke: '#fff', 'stroke-width': 0.04 }));
         });
       }
-    }
 
-    // AC dashed route + Inverter + TBA
-    if (state.inverterPt && state.tbaPt) {
-      mepLayer.appendChild(el('line', { x1:state.inverterPt.x, y1:state.inverterPt.y, x2:state.tbaPt.x, y2:state.tbaPt.y, stroke:'#c084fc', 'stroke-width':0.32, 'stroke-dasharray':'1.0 0.55' }));
-    }
-    if (state.inverterPt) {
-      mepLayer.appendChild(el('rect', { x:state.inverterPt.x-0.7, y:state.inverterPt.y-0.7, width:1.4, height:1.4, fill:'#f97316', stroke:'#fff', 'stroke-width':0.12 }));
-      const it = el('text', { x:state.inverterPt.x, y:state.inverterPt.y-1.0, 'text-anchor':'middle', fill:'#fdba74', 'font-size':'0.68', 'font-weight':'bold' });
-      it.textContent = 'IVT'; mepLayer.appendChild(it);
-    }
-    if (state.tbaPt) {
-      mepLayer.appendChild(el('circle', { cx:state.tbaPt.x, cy:state.tbaPt.y, r:1.2, fill:'#9333ea', stroke:'#fff', 'stroke-width':0.18 }));
-      const tt = el('text', { x:state.tbaPt.x, y:state.tbaPt.y-1.55, 'text-anchor':'middle', fill:'#e9d5ff', 'font-size':'0.68', 'font-weight':'bold' });
-      tt.textContent = 'TBA'; mepLayer.appendChild(tt);
-    }
-
-    // Edit handles in CAD 2D
-    if (state.mode === 'EDIT' && state.step === 1) {
-      const z = state.zones.find(x => x.id === state.selectedId);
-      if (z) {
-        for (let i = 0; i < z.pts.length; i++) {
-          const a = z.pts[i], b = z.pts[(i+1)%z.pts.length];
-          const sel = state.selectedEdgeIdx === i;
-          const hl = el('line', { x1:a.x,y1:a.y,x2:b.x,y2:b.y, stroke: sel?'#facc15':'rgba(56,189,248,0.01)', 'stroke-width': sel?0.26:0.75, style:'cursor:pointer' });
-          hl.addEventListener('pointerdown', e => {
-            if (e.button !== 0) return; e.stopPropagation(); pushUndo();
-            state.selectedEdgeIdx = i;
-            cadDrag = { type:'EDGE', zoneId:z.id, edgeIdx:i, startW:screenToWorld(e.clientX,e.clientY), origA:{...a}, origB:{...b} };
-            updateEdgeUI(); renderCAD();
-          });
-          editLayer.appendChild(hl);
+      if (state.showDims || state.step === 2) {
+        for (let i = 0; i < rl.localPts.length; i++) {
+          const a = rl.localPts[i], b = rl.localPts[(i + 1) % rl.localPts.length];
+          const mx = tx((a.x + b.x) / 2), my = ty((a.y + b.y) / 2);
+          const offY = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y) ? ((a.y + b.y) / 2 <= (rl.bMinY + rl.bMaxY) / 2 ? -0.55 : 0.95) : 0;
+          const offX = Math.abs(b.y - a.y) > Math.abs(b.x - a.x) ? ((a.x + b.x) / 2 <= (rl.bMinX + rl.bMaxX) / 2 ? -1.45 : 1.45) : 0;
+          const t = el('text', { x: (mx + offX).toFixed(2), y: (my + offY).toFixed(2), 'text-anchor': 'middle', fill: '#facc15', 'font-size': '0.68', 'font-family': 'monospace', 'pointer-events': 'none', style: 'paint-order:stroke;stroke:#020617;stroke-width:0.20' });
+          t.textContent = `${Math.hypot(b.x - a.x, b.y - a.y).toFixed(1)}m`;
+          dimsLayer.appendChild(t);
         }
-        z.pts.forEach((p, idx) => {
-          const h = el('circle', { cx:p.x, cy:p.y, r:0.42, fill:'#facc15', stroke:'#020617', 'stroke-width':0.1, style:'cursor:move' });
-          h.addEventListener('pointerdown', e => {
-            if (e.button !== 0) return; e.stopPropagation(); pushUndo();
-            cadDrag = { type:'VERTEX', zoneId:z.id, idx };
-          });
-          editLayer.appendChild(h);
-        });
       }
+
+      // Small crisp Z1, Z2, Z3 badge centered above each straightened roof
+      const midX = (leftX + rightX) / 2;
+      const badgeW = 2.6, badgeH = 1.4;
+      dimsLayer.appendChild(el('rect', { x: midX - badgeW / 2, y: topY - 3.1, width: badgeW, height: badgeH, rx: 0.35, fill: rl.isSmall ? '#10b981' : '#facc15', stroke: '#020617', 'stroke-width': 0.1 }));
+      const bt = el('text', { x: midX, y: topY - 2.1, 'text-anchor': 'middle', fill: '#020617', 'font-size': '0.92', 'font-weight': '800', 'pointer-events': 'none' });
+      bt.textContent = rl.code;
+      dimsLayer.appendChild(bt);
+
+      const sub = el('text', { x: midX, y: botY + 1.8, 'text-anchor': 'middle', fill: '#cbd5e1', 'font-size': '0.66', 'font-family': 'sans-serif', 'pointer-events': 'none', style: 'paint-order:stroke;stroke:#020617;stroke-width:0.18' });
+      sub.textContent = `${rl.code} · ${rl.area.toFixed(0)}m² · ${rl.isSmall ? 'Nhỏ (0.5m · 8–16t)' : 'Lớn (PCCC ' + rl.edgeSb.toFixed(1) + 'm)'} · ${rl.count} tấm (${rl.kwp.toFixed(1)} kWp)`;
+      dimsLayer.appendChild(sub);
     }
 
-    // Draft polygon
-    if (draftPts.length) {
-      const meta = LAYER_META[MODE_TO_TYPE[state.mode]] || { color:'#38bdf8' };
-      const str = draftPts.map(p => `${p.x},${p.y}`).join(' ');
-      draftLayer.appendChild(el('polyline', { points: hoverWorld ? `${str} ${hoverWorld.x},${hoverWorld.y}` : str, fill:'rgba(56,189,248,0.12)', stroke:meta.color, 'stroke-width':0.15, 'stroke-dasharray':'0.4 0.25' }));
-      draftPts.forEach(p => draftLayer.appendChild(el('circle', { cx:p.x, cy:p.y, r:0.28, fill:meta.color })));
+    // Schematic IVT / TBA placed neatly left of Z1 (keeps real geo acDist)
+    if (state.inverterPt || state.tbaPt) {
+      const ivtX = shiftAllX - 4.0, tbaX = shiftAllX - 10.0;
+      if (state.inverterPt && state.tbaPt) {
+        mepLayer.appendChild(el('line', { x1: tbaX, y1: 0, x2: ivtX, y2: 0, stroke: '#c084fc', 'stroke-width': 0.3, 'stroke-dasharray': '0.9 0.5' }));
+        const dt = el('text', { x: (tbaX + ivtX) / 2, y: -1.1, 'text-anchor': 'middle', fill: '#d8b4fe', 'font-size': '0.6', 'font-family': 'monospace' });
+        dt.textContent = `AC ${active.acDist.toFixed(1)}m`; dimsLayer.appendChild(dt);
+        sbMinX = Math.min(sbMinX, tbaX - 1.8);
+      } else sbMinX = Math.min(sbMinX, ivtX - 1.8);
+      if (state.inverterPt) {
+        mepLayer.appendChild(el('rect', { x: ivtX - 0.7, y: -0.7, width: 1.4, height: 1.4, fill: '#f97316', stroke: '#fff', 'stroke-width': 0.12 }));
+        const it = el('text', { x: ivtX, y: -1.1, 'text-anchor': 'middle', fill: '#fdba74', 'font-size': '0.65', 'font-weight': 'bold' });
+        it.textContent = 'IVT'; dimsLayer.appendChild(it);
+      }
+      if (state.tbaPt) {
+        mepLayer.appendChild(el('circle', { cx: tbaX, cy: 0, r: 1.15, fill: '#9333ea', stroke: '#fff', 'stroke-width': 0.18 }));
+        const tt = el('text', { x: tbaX, y: -1.55, 'text-anchor': 'middle', fill: '#e9d5ff', 'font-size': '0.65', 'font-weight': 'bold' });
+        tt.textContent = 'TBA'; dimsLayer.appendChild(tt);
+      }
     }
+    lastSheetBounds = { minX: sbMinX, maxX: sbMaxX, minY: sbMinY, maxY: sbMaxY };
     applyCam();
-  };
+    return;
+  }
+  lastSheetBounds = null;
+
+  // Step 1 CAD 2D (true ENU coordinates for drawing & vertex editing)
+  if (state.bgImgData) {
+    const w = +state.bgWidthM || 80, h = w * (state.bgAspect || 0.6);
+    bgLayer.appendChild(el('image', { href: state.bgImgData, x: -w / 2, y: -h / 2, width: w, height: h, opacity: state.bgOpacity, preserveAspectRatio: 'none' }));
+  }
+  for (const z of state.zones) {
+    const meta = LAYER_META[z.type] || LAYER_META.roof_metal;
+    const isSel = z.id === state.selectedId;
+    zonesLayer.appendChild(el('polygon', {
+      points: z.pts.map(p => `${p.x},${p.y}`).join(' '),
+      fill: z.type.startsWith('roof_') ? '#0f1e36' : meta.fill,
+      'fill-opacity': state.bgImgData ? 0.45 : 1,
+      stroke: isSel ? '#facc15' : meta.color, 'stroke-width': isSel ? 0.22 : 0.14
+    }));
+    const cx = z.pts.reduce((s, p) => s + p.x, 0) / z.pts.length, cy = z.pts.reduce((s, p) => s + p.y, 0) / z.pts.length;
+    const lbl = el('text', { x: cx, y: cy, 'text-anchor': 'middle', fill: '#fef08a', 'font-size': '0.95', 'font-weight': 'bold', 'pointer-events': 'none', style: 'paint-order:stroke;stroke:#020617;stroke-width:0.25' });
+    lbl.textContent = `${z.code ? `[${z.code}] ` : ''}${z.name} (${polyArea(z.pts).toFixed(0)}m²)`;
+    dimsLayer.appendChild(lbl);
+    if (isSel || state.step === 1) {
+      for (let i = 0; i < z.pts.length; i++) {
+        const a = z.pts[i], b = z.pts[(i + 1) % z.pts.length];
+        const t = el('text', { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 0.3, 'text-anchor': 'middle', fill: '#facc15', 'font-size': '0.62', 'font-family': 'monospace', 'pointer-events': 'none', style: 'paint-order:stroke;stroke:#020617;stroke-width:0.18' });
+        t.textContent = `${Math.hypot(b.x - a.x, b.y - a.y).toFixed(1)}m`;
+        dimsLayer.appendChild(t);
+      }
+    }
+  }
+  if (state.inverterPt && state.tbaPt) {
+    mepLayer.appendChild(el('line', { x1: state.inverterPt.x, y1: state.inverterPt.y, x2: state.tbaPt.x, y2: state.tbaPt.y, stroke: '#c084fc', 'stroke-width': 0.32, 'stroke-dasharray': '1.0 0.55' }));
+  }
+  if (state.inverterPt) {
+    mepLayer.appendChild(el('rect', { x: state.inverterPt.x - 0.7, y: state.inverterPt.y - 0.7, width: 1.4, height: 1.4, fill: '#f97316', stroke: '#fff', 'stroke-width': 0.12 }));
+    const it = el('text', { x: state.inverterPt.x, y: state.inverterPt.y - 1.0, 'text-anchor': 'middle', fill: '#fdba74', 'font-size': '0.68', 'font-weight': 'bold' });
+    it.textContent = 'IVT'; mepLayer.appendChild(it);
+  }
+  if (state.tbaPt) {
+    mepLayer.appendChild(el('circle', { cx: state.tbaPt.x, cy: state.tbaPt.y, r: 1.2, fill: '#9333ea', stroke: '#fff', 'stroke-width': 0.18 }));
+    const tt = el('text', { x: state.tbaPt.x, y: state.tbaPt.y - 1.55, 'text-anchor': 'middle', fill: '#e9d5ff', 'font-size': '0.68', 'font-weight': 'bold' });
+    tt.textContent = 'TBA'; mepLayer.appendChild(tt);
+  }
+  if (state.mode === 'EDIT' && state.step === 1) {
+    const z = state.zones.find(x => x.id === state.selectedId);
+    if (z) {
+      for (let i = 0; i < z.pts.length; i++) {
+        const a = z.pts[i], b = z.pts[(i + 1) % z.pts.length];
+        const sel = state.selectedEdgeIdx === i;
+        const hl = el('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: sel ? '#facc15' : 'rgba(56,189,248,0.01)', 'stroke-width': sel ? 0.26 : 0.75, style: 'cursor:pointer' });
+        hl.addEventListener('pointerdown', e => {
+          if (e.button !== 0) return; e.stopPropagation(); pushUndo();
+          state.selectedEdgeIdx = i;
+          cadDrag = { type: 'EDGE', zoneId: z.id, edgeIdx: i, startW: screenToWorld(e.clientX, e.clientY), origA: { ...a }, origB: { ...b } };
+          updateEdgeUI(); renderCAD();
+        });
+        editLayer.appendChild(hl);
+      }
+      z.pts.forEach((p, idx) => {
+        const h = el('circle', { cx: p.x, cy: p.y, r: 0.42, fill: '#facc15', stroke: '#020617', 'stroke-width': 0.1, style: 'cursor:move' });
+        h.addEventListener('pointerdown', e => {
+          if (e.button !== 0) return; e.stopPropagation(); pushUndo();
+          cadDrag = { type: 'VERTEX', zoneId: z.id, idx };
+        });
+        editLayer.appendChild(h);
+      });
+    }
+  }
+  if (draftPts.length) {
+    const meta = LAYER_META[MODE_TO_TYPE[state.mode]] || { color: '#38bdf8' };
+    const str = draftPts.map(p => `${p.x},${p.y}`).join(' ');
+    draftLayer.appendChild(el('polyline', { points: hoverWorld ? `${str} ${hoverWorld.x},${hoverWorld.y}` : str, fill: 'rgba(56,189,248,0.12)', stroke: meta.color, 'stroke-width': 0.15, 'stroke-dasharray': '0.4 0.25' }));
+    draftPts.forEach(p => draftLayer.appendChild(el('circle', { cx: p.x, cy: p.y, r: 0.28, fill: meta.color })));
+  }
+  applyCam();
+};
 
   // --- UI Synchronization ---
   const updateDrawBar = () => {
     document.getElementById('drawActions').classList.toggle('hidden', !MODE_TO_TYPE[state.mode]);
   };
   const renderZoneList = () => {
-    const box = document.getElementById('zoneList'); box.innerHTML = '';
-    if (!state.zones.length) { box.innerHTML = '<div class="text-[11px] text-slate-500">Chưa có vùng mái nào. Chọn công cụ vẽ bên trên để đo.</div>'; return; }
-    state.zones.forEach(z => {
-      const meta = LAYER_META[z.type] || LAYER_META.roof_metal;
-      const row = document.createElement('div');
-      row.className = `flex cursor-pointer items-center justify-between rounded border px-2 py-1 text-[11px] ${z.id===state.selectedId?'border-amber-400/70 bg-amber-950/30 text-white':'border-slate-800 bg-slate-900/60 text-slate-300'}`;
-      row.innerHTML = `<span class="flex items-center gap-1.5 truncate"><span class="inline-block h-2.5 w-2.5 shrink-0 rounded-sm" style="background:${meta.color}"></span>${z.name} · ${polyArea(z.pts).toFixed(0)} m²</span>`;
-      row.onclick = () => { state.selectedId = z.id; state.selectedEdgeIdx = null; renderAll(); };
-      const del = document.createElement('button');
-      del.className = 'px-1 text-rose-400 hover:text-rose-300'; del.textContent = '×';
-      del.onclick = e => { e.stopPropagation(); pushUndo(); state.zones = state.zones.filter(x=>x.id!==z.id); state.selectedEdgeIdx = null; saveState(); renderAll(); };
-      row.appendChild(del); box.appendChild(row);
-    });
-  };
+  ensureRoofCodes();
+  const box = document.getElementById('zoneList'); box.innerHTML = '';
+  if (!state.zones.length) { box.innerHTML = '<div class="text-[11px] text-slate-500">Chưa có vùng mái nào. Chọn công cụ vẽ bên trên để đo.</div>'; return; }
+  state.zones.forEach(z => {
+    const meta = LAYER_META[z.type] || LAYER_META.roof_metal;
+    const isRoof = z.type.startsWith('roof_');
+    const isSm = isRoof && isSmallRoofZone(z);
+    const row = document.createElement('div');
+    row.className = `flex cursor-pointer items-center justify-between gap-1 rounded border px-2 py-1 text-[11px] ${z.id === state.selectedId ? 'border-amber-400/70 bg-amber-950/30 text-white' : 'border-slate-800 bg-slate-900/60 text-slate-300'}`;
+    const tag = isRoof ? `<span class="rounded px-1 text-[9px] font-bold ${isSm ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}">${z.code}·${isSm ? 'Nhỏ 0.5m' : 'Lớn 1.5m'}</span>` : '';
+    row.innerHTML = `<span class="flex min-w-0 items-center gap-1.5 truncate"><span class="inline-block h-2.5 w-2.5 shrink-0 rounded-sm" style="background:${meta.color}"></span>${tag}<span class="truncate">${z.name} · ${polyArea(z.pts).toFixed(0)}m²</span></span>`;
+    row.onclick = () => { state.selectedId = z.id; state.selectedEdgeIdx = null; renderAll(); };
+    const acts = document.createElement('div'); acts.className = 'flex shrink-0 items-center gap-1';
+    if (z.pts.length === 4) {
+      const sq = document.createElement('button');
+      sq.className = 'rounded border border-sky-500/50 bg-sky-950/60 px-1 py-0.5 text-[9px] font-semibold text-sky-200 hover:bg-sky-800/70';
+      sq.title = 'Cân bằng 2 cặp cạnh đối diện gần bằng nhau';
+      sq.textContent = 'Vuông';
+      sq.onclick = e => {
+        e.stopPropagation();
+        const norm = tryNormalizeQuad([...z.pts], 0.25, 0.20);
+        if (norm.changed) {
+          pushUndo(); z.pts = norm.pts;
+          lastNoticeMsg = `✓ Đã căn ${z.code || z.name}: ${norm.note}.`;
+          saveState(); renderAll();
+        } else {
+          lastNoticeMsg = `ℹ️ ${z.code || z.name}: 2 cạnh đối diện chênh nhau nhiều (>25%), giữ nguyên hình dạng.`;
+          renderAll();
+        }
+      };
+      acts.appendChild(sq);
+    }
+    const del = document.createElement('button');
+    del.className = 'px-1 text-rose-400 hover:text-rose-300'; del.textContent = '×';
+    del.onclick = e => { e.stopPropagation(); pushUndo(); state.zones = state.zones.filter(x => x.id !== z.id); state.selectedEdgeIdx = null; saveState(); renderAll(); };
+    acts.appendChild(del); row.appendChild(acts); box.appendChild(row);
+  });
+};
   const updateEdgeUI = () => {
     const box = document.getElementById('edgeEditor');
     const z = state.zones.find(x => x.id === state.selectedId);
@@ -1492,7 +1779,7 @@
     document.getElementById('leafletMap').classList.toggle('hidden', !showMap);
     document.getElementById('svgCanvas').classList.toggle('hidden', showMap);
     wrap.classList.toggle('draw-cursor', !!MODE_TO_TYPE[state.mode] || state.mode.startsWith('SET_'));
-    if (showMap) { setTimeout(() => map.invalidateSize(), 40); renderMap(); } else renderCAD();
+    const vMode = showMap ? 'MAP' : (state.step === 1 ? 'CAD1' : 'SHEET'); if (showMap) { setTimeout(() => map.invalidateSize(), 40); renderMap(); } else renderCAD(); if (vMode !== lastViewMode) { lastViewMode = vMode; setTimeout(fitView, 60); }
 
     // Tabs & Panels
     document.querySelectorAll('.step-tab').forEach(b => {
@@ -1516,7 +1803,7 @@
       SET_TBA: 'Click chuột trái lên bản đồ/CAD để đặt vị trí Trạm biến áp (TBA).'
     };
     document.getElementById('modeHint').textContent = MODE_TO_TYPE[state.mode] ? `Đang vẽ ${LAYER_META[MODE_TO_TYPE[state.mode]].label}: Click trái chấm các đỉnh, giữ con lăn Pan, giữ Shift vuông góc, nhấn Enter để khép.` : (hints[state.mode] || '');
-    updateDrawBar(); renderZoneList(); updateEdgeUI();
+    if (lastNoticeMsg && state.mode === 'VIEW') document.getElementById('modeHint').textContent = lastNoticeMsg; updateDrawBar(); renderZoneList(); updateEdgeUI();
 
     // Step 2 sizing hints
     ['TARGET_KWP','BILL','TBA'].forEach(k => document.getElementById('sizingBox_'+k).classList.toggle('hidden', state.sizingMode !== k));
@@ -1543,14 +1830,16 @@
     });
 
     const warns = [];
-    if (active.dcAc < 1.0 || active.dcAc > 1.32) warns.push(`• DC/AC = ${active.dcAc.toFixed(2)} ngoài dải chuẩn KCS 1.00–1.32 (mục tiêu 1.25).`);
-    if (active.upgradedStrings > 0) warns.push(`• ${active.upgradedStrings} String xa tự nâng cáp DC lên 6–10mm² để giữ sụt áp < 1.5%.`);
-    if (active.farSubIvt) warns.push(`• Đường AC > 48m (${active.acDist.toFixed(1)}m): khuyến nghị đặt tủ Sub-IVT gần vách mái.`);
-    if (!warns.length) warns.push('• Đạt toàn bộ chỉ tiêu an toàn điện & PCCC cơ bản.');
-    if (active.count > 0 && typeof active.minEdgeGap === 'number') {
-      const sb = getEdgeSetback();
-      warns.unshift(`• Lùi biên PCCC thực tế nhỏ nhất: <strong>${active.minEdgeGap.toFixed(2)} m</strong> (chuẩn ≥ ${sb.toFixed(2)} m${active.outOfBoundsCount > 0 ? ' — CẢNH BÁO có tấm vi phạm!' : ' — Đạt'})`);
+    if (active.roofLayouts && active.roofLayouts.length) {
+      active.roofLayouts.forEach(rl => {
+        const range = rl.strSizes.length ? `${Math.min(...rl.strSizes)}–${Math.max(...rl.strSizes)}` : '0';
+        warns.push(`• <strong>${rl.code}</strong> (${rl.isSmall ? 'Nhỏ/dân dụng' : 'Lớn/PCCC'}, ${rl.area.toFixed(0)}m²): lùi <strong>${rl.edgeSb.toFixed(2)}m</strong> · khe <strong>${(+state.gapM).toFixed(2)}m</strong> · ${rl.strCount} String (${range} tấm) · min thực tế ${rl.minEdgeGap.toFixed(2)}m.`);
+      });
     }
+    if (active.dcAc < 1.0 || active.dcAc > 1.32) warns.push(`• DC/AC = ${active.dcAc.toFixed(2)} ngoài dải chuẩn KCS 1.00–1.32.`);
+    if (active.upgradedStrings > 0) warns.push(`• ${active.upgradedStrings} String xa tự nâng cáp DC 6–10mm² để giữ sụt áp < 1.5%.`);
+    if (active.farSubIvt) warns.push(`• Đường AC > 48m (${active.acDist.toFixed(1)}m): khuyến nghị đặt tủ Sub-IVT gần vách mái.`);
+    if (!warns.length) warns.push('• Chưa có vùng mái sạch để bố trí.');
     document.getElementById('kcsWarnBox').innerHTML = warns.join('<br>');
 
     // Step 4 BOQ + 13 KCS Checks
@@ -1728,7 +2017,7 @@
   document.getElementById('inpRevDxf').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     const text = await f.text();
-    const matches = text.match(/\n8\nPIN_SOLAR\b/g) || [];
+    const matches = text.match(/0\r?\nPOLYLINE\r?\n8\r?\nPIN_SOLAR\b/g) || [];
     const cnt = matches.length;
     const box = document.getElementById('revDxfInfo'); box.classList.remove('hidden');
     if (cnt > 0) {
@@ -1896,6 +2185,8 @@
   };
 
   // Init
+  if (!state._v32Done) { if (+state.gapM === 0.35) state.gapM = 0.30; state._v32Done = true; const _gi = document.getElementById('inpGap'); if (_gi) _gi.value = state.gapM; saveState(); }
+  ensureRoofCodes();
   renderAll();
   fitView();
 })();
